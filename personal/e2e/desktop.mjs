@@ -79,20 +79,27 @@ const scenarios = {
     await t.quit(again);
   },
 
-  // 4a. The app updates, but nobody made a build for the new version.
+  // 4a. The app updates, but the build for the new version comes late or not at all.
   async missing() {
     const app = await updateFrom({ builds: [OLD], name: "missing" });
-    await t.expectApp("no build for the new version", app.page, { build: null, app: NEW });
-    t.shot("missing-after");
-    await t.expectTurn(app.page, "before the update", 2);
-    t.note(`the saved folder is now: ${t.savedFrontend()}`);
+    const waiting = (page) => page.getByText("is not on this computer yet").waitFor({ timeout: 15_000 }).then(() => true, () => false);
+    t.expect("no build for the new version: the window says so", await waiting(app.page));
+    t.shot("missing-waiting");
+    t.expect("no build for the new version: the setting is kept", t.savedFrontend() === t.FRONT, t.savedFrontend());
     t.addBuild(NEW);
+    await t.usable(app.page, 20_000);
+    await t.expectApp("the build arrives late", app.page, { build: NEW, app: NEW });
+    await t.expectTurn(app.page, "before the update", 2);
     await t.quit(app);
+
+    fs.rmSync(`${t.FRONT}/builds/${NEW}.html`);
     const again = await t.start();
+    await waiting(again.page);
+    await again.page.getByRole("button", { name: "Use the bundled frontend instead" }).click();
     await t.usable(again.page);
-    const { build } = await t.whoseUi(again.page);
-    t.note(`the build arrives later and the app is started again: ${build ? "our build" : "the bundled UI"}`);
-    t.shot("missing-build-later");
+    await t.expectApp("not waiting for it", again.page, { build: null, app: NEW });
+    t.shot("missing-bundled");
+    t.note(`the saved folder is then: ${t.savedFrontend()}`);
     await t.quit(again);
   },
 
@@ -245,10 +252,10 @@ async function updateFrom({ builds, name }) {
   const stop = t.watchScreen(`${name}-restart`, { every: true });
   await t.until("the old app to go", 60_000, () => !app.browser.isConnected());
   const next = await t.connect();
-  await t.usable(next.page);
+  if (builds.includes(NEW)) await t.usable(next.page);
   await t.sleep(1000);
   const seen = stop();
-  t.note(`back and usable ${((Date.now() - 1000 - left) / 1000).toFixed(1)}s after the click, screen: ${t.timeline(seen)}`);
+  t.note(`back ${((Date.now() - 1000 - left) / 1000).toFixed(1)}s after the click, screen: ${t.timeline(seen)}`);
   feed?.close();
   return next;
 }
