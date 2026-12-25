@@ -62,7 +62,7 @@ export function clickIn(title, across, down) {
 }
 export const shot = (name) => execFileSync("convert", [`xwd:${SCREEN}`, `${OUT}/${name}.png`]);
 
-// Every build under test paints a magenta bar, so a look at the screen tells whose UI is on it.
+// A stamped build paints a magenta bar, so a look at the screen tells whose UI is on it.
 const BAR = "position:fixed;right:0;bottom:0;z-index:2147483647;background:#f0f;color:#000;font:bold 16px sans-serif;padding:4px 12px";
 function look() {
   const file = fs.readFileSync(SCREEN);
@@ -101,7 +101,7 @@ export function watchScreen(name, { every = false } = {}) {
 export const timeline = (seen) => seen.filter(({ what }, i) => what !== seen[i - 1]?.what).map(({ what, at }) => `${what}@${(at / 1000).toFixed(1)}s`).join(" ");
 
 // --- a throwaway person: home, project, two threads, a fake agent ----------------------------------------------
-export function newHome({ version, custom }) {
+export function newHome({ version, custom, watching }) {
   fs.rmSync(HOME, { recursive: true, force: true });
   fs.mkdirSync(STATE, { recursive: true });
   fs.mkdirSync("/tmp/t3-launch-check-workspace", { recursive: true });
@@ -113,35 +113,50 @@ export function newHome({ version, custom }) {
   db.exec(`UPDATE orchestration_v2_projection_threads SET provider_instance_id = 'fake', default_provider = 'acpRegistry',
       payload_json = replace(replace(payload_json, '"codex"', '"fake"'), '"gpt-5.4"', '"slow"');
     UPDATE projection_projects SET default_model_selection_json = '{"instanceId":"fake","model":"slow"}'`);
+  if (watching) {
+    // What the agent's watch_pull_request leaves behind, without a network to ask about the pull request.
+    const at = "2026-10-27T10:00:00.000Z", repository = "example/example";
+    const watch = { startedAt: at, headSha: null, failedChecks: [], passed: false, passedChecks: [], remarksThrough: at, remarkIds: [], conflicting: false, wakes: 0, checksPending: true };
+    const link = { host: "github.com", repository, number: 1, url: `https://github.com/${repository}/pull/1`, source: "agent", linkedAt: at, snapshot: null, stack: null, watch };
+    db.prepare("UPDATE orchestration_v2_projection_threads SET payload_json = json_set(payload_json, '$.pullRequests', json(?)) WHERE title = 'Second thread'").run(JSON.stringify([link]));
+  }
   db.close();
   const config = { source: "local", commandPath: process.execPath, commandArgs: ["/e2e/agent.mjs"] };
   fs.writeFileSync(`${STATE}/settings.json`, JSON.stringify({ providerInstances: { fake: { driver: "acpRegistry", displayName: "Test agent", enabled: true, config } } }));
   if (custom) fs.writeFileSync(`${STATE}/desktop-settings.json`, JSON.stringify({ customFrontend: { directory: custom } }));
 }
 export const savedFrontend = () => JSON.parse(fs.readFileSync(`${STATE}/desktop-settings.json`, "utf8")).customFrontend?.directory ?? null;
+/** The pull request watches the server keeps. */
+export function watches() {
+  const db = new DatabaseSync(`${STATE}/statev2.sqlite`, { readOnly: true });
+  const rows = db.prepare("SELECT payload_json FROM orchestration_v2_projection_threads").all();
+  db.close();
+  return rows.flatMap((row) => JSON.parse(row.payload_json).pullRequests ?? []).filter((link) => link.watch !== undefined).length;
+}
 export const agentLog = () => (fs.existsSync(AGENT_LOG) ? fs.readFileSync(AGENT_LOG, "utf8") : "");
 
-/** Stamps and seals the build of VERSION once, then hands out its folder. */
-export function build(version, source = `/built/${version}`) {
-  const folder = `/tmp/sealed${source}`;
+/** Puts the sealed build of VERSION into the folder, exactly as the builder made it. */
+export const addBuild = (version) => add(`/built/${version}`, FRONT);
+/** The same build with the magenta bar on it, sealed again. For the scenarios that watch the screen. */
+export function addStamped(version) {
+  const folder = `/tmp/stamped/${version}`;
   if (!fs.existsSync(`${folder}/t3-build.json`)) {
-    fs.cpSync(source, folder, { recursive: true });
+    fs.cpSync(`/built/${version}`, folder, { recursive: true });
     const page = fs.readFileSync(`${folder}/index.html`, "utf8");
     // On <html>, because the app replaces what is in <body> while it starts.
     const stamped = page.replace("</head>", `<style>html::after{content:"OUR BUILD ${short(version)}";${BAR}}</style></head>`);
     if (stamped === page) throw new Error("the build's page has no </head>");
-    fs.writeFileSync(`${folder}/index.html`, stamped.replace(/<html/i, `<html data-e2e-build="${version}"`));
+    fs.writeFileSync(`${folder}/index.html`, stamped);
     seal(folder, version);
   }
-  return folder;
+  return add(folder, FRONT);
 }
-export const addBuild = (version, source) => add(build(version, source), FRONT);
 
 // --- the app -------------------------------------------------------------------------------------------------
 const appProcesses = () =>
   fs.readdirSync("/proc").filter((pid) => {
     try {
-      return /^\d+$/.test(pid) && /^(t3code|T3\.AppImage)$/.test(fs.readFileSync(`/proc/${pid}/comm`, "utf8").trim());
+      return /^\d+$/.test(pid) && /^(t3|t3code|T3\.AppImage)$/.test(fs.readFileSync(`/proc/${pid}/comm`, "utf8").trim());
     } catch {
       return false;
     }
@@ -170,9 +185,16 @@ export async function quit({ browser }) {
   await Promise.race([session.send("Browser.close").catch(() => {}), sleep(1000)]);
   await appGone();
 }
-/** Whose UI is running, by the page itself and by the version the app reports. */
+/** Whose UI is running: by the mark in its page, by the line our UI shows, and the version the app reports. */
 export const whoseUi = (page) =>
-  page.evaluate(() => ({ build: document.documentElement.dataset.e2eBuild ?? null, app: /T3Code\w*\/(\S+)/.exec(navigator.userAgent)?.[1] }));
+  page.evaluate(() => {
+    const comments = [...document.childNodes].filter((node) => node.nodeType === Node.COMMENT_NODE).map((node) => node.nodeValue);
+    return {
+      build: comments.map((text) => /^ t3-build (\S+) $/.exec(text)?.[1]).find(Boolean) ?? null,
+      marker: document.querySelector("[data-personal-build]")?.title ?? null,
+      app: /T3Code\w*\/(\S+)/.exec(navigator.userAgent)?.[1],
+    };
+  });
 
 const HISTORY = "The release opens and shows this thread.";
 export const threadRow = (page) => page.locator("li[data-thread-item]", { hasText: "Release launch check" }).first();
@@ -195,46 +217,75 @@ export async function expectTurn(page, prompt, ticks) {
   const there = (text) => page.getByText(text).first().waitFor({ timeout: 10_000 }).then(() => true, () => false);
   expect("the turn from before the update is still in the thread", (await there(prompt)) && (await there(`tick ${ticks}`)));
 }
-const updateButton = (page, name) => page.locator('[data-sidebar="footer"]').getByRole("button", { name });
-/** What a person does with upstream's own button: download, then restart, then confirm. */
-export async function updateByHand(page, name) {
-  const offer = updateButton(page, /ready to download/);
-  await offer.waitFor({ timeout: 60_000 });
-  shot(`${name}-2-offer`);
-  const began = Date.now();
-  await offer.click();
-  const restart = updateButton(page, /Click to restart and install/);
-  await restart.waitFor({ timeout: 300_000 });
-  note(`downloaded in ${((Date.now() - began) / 1000).toFixed(1)}s`);
-  await restart.click();
-  const confirm = page.getByRole("alertdialog").getByRole("button", { name: /Confirm|Install|Restart/ });
-  await confirm.waitFor({ timeout: 10_000 });
-  await sleep(500);
-  shot(`${name}-3-confirm`);
-  await confirm.click();
+/** Our own UI's button. One click downloads, restarts and installs, with no question in between. */
+export const offerOf = (page) => page.locator('[data-sidebar="footer"]').getByRole("button", { name: /ready to download|restart and install/ });
+export const updateState = (page) => page.evaluate(() => window.desktopBridge.getUpdateState());
+export const isOffered = (page) => until("the updater to find the update", 60_000, async () => (await updateState(page)).status === "available");
+/** The same update without the button, which stays hidden while there is no build: as if that build vanished meanwhile. */
+export async function updateWithoutButton(page) {
+  await isOffered(page);
+  await page.evaluate(() => window.desktopBridge.downloadUpdate());
+  await until("the download", 300_000, async () => (await updateState(page)).status === "downloaded");
+  await page.evaluate((version) => window.desktopBridge.installUpdate(version), (await updateState(page)).downloadedVersion).catch(() => {});
+}
+/** Keeps the running app's own server dead, however often the app starts it again. Not the server of the app after it. */
+export function keepServerDead({ browser }) {
+  const read = (pid, what) => {
+    try {
+      return what === "exe" ? fs.readlinkSync(`/proc/${pid}/exe`) : fs.readFileSync(`/proc/${pid}/cmdline`, "utf8");
+    } catch {
+      return "";
+    }
+  };
+  const servers = () => appProcesses().filter((pid) => read(pid, "cmdline").includes("--bootstrap-fd"));
+  const exe = read(servers()[0], "exe");
+  if (!exe) throw new Error("the app has no server to kill");
+  let killed = 0;
+  const kill = () => {
+    if (!browser.isConnected()) return clearInterval(timer);
+    for (const pid of servers()) {
+      if (read(pid, "exe") !== exe) continue;
+      try {
+        process.kill(Number(pid), "SIGKILL");
+        killed += 1;
+      } catch {}
+    }
+  };
+  const timer = setInterval(kill, 50);
+  kill();
+  return { killed: () => killed, stop: () => clearInterval(timer) };
 }
 /** Everything a working page must hold: right build, right version, own server's thread and its history. */
 export async function expectApp(what, page, { build: wanted, app }) {
   const seen = await whoseUi(page);
   expect(`${what}: ${wanted ? `our build ${short(wanted)}` : "the bundled UI"} is running`, seen.build === wanted, `build ${seen.build && short(seen.build)}`);
+  const marked = seen.marker === null ? null : seen.marker.replace(/^Unofficial build /, "").replace(/\. .*$/, "");
+  expect(`${what}: the marker shows ${wanted ? short(wanted) : "nothing"}`, marked === wanted, seen.marker);
   expect(`${what}: the app is ${short(app)}`, seen.app === app, seen.app);
   const opened = await openThread(page).then(() => true, () => false);
   expect(`${what}: the thread opens with its history`, opened);
 }
 
 // --- a local copy of the update feed: the app's own updater, without the internet -------------------------------
+let feed;
 export function serveUpdate(version) {
   const bytes = fs.readFileSync(image(version));
   const sha512 = createHash("sha512").update(bytes).digest("base64");
   const name = "T3-Code-Nightly-x86_64.AppImage";
-  const feed = `version: ${version}\nfiles:\n  - url: ${name}\n    sha512: ${sha512}\n    size: ${bytes.length}\npath: ${name}\nsha512: ${sha512}\nreleaseDate: '2026-01-01T00:00:00.000Z'\n`;
+  const manifest = `version: ${version}\nfiles:\n  - url: ${name}\n    sha512: ${sha512}\n    size: ${bytes.length}\npath: ${name}\nsha512: ${sha512}\nreleaseDate: '2026-01-01T00:00:00.000Z'\n`;
   const server = http.createServer((request, response) => {
     const path = new URL(request.url, "http://x").pathname;
-    if (path === "/nightly-linux.yml") return response.end(feed);
+    if (path === "/nightly-linux.yml") return response.end(manifest);
     if (path === `/${name}`) return response.end(bytes);
     response.writeHead(404).end();
   });
-  return new Promise((resolve) => server.listen(3000, "127.0.0.1", () => resolve(server)));
+  feed = server;
+  return new Promise((resolve) => server.listen(3000, "127.0.0.1", resolve));
+}
+export function closeFeed() {
+  feed?.close();
+  feed?.closeAllConnections();
+  feed = undefined;
 }
 export const LOCAL_FEED = { T3CODE_DESKTOP_MOCK_UPDATES: "true", T3CODE_DESKTOP_MOCK_UPDATE_SERVER_PORT: "3000" };
 export const sameFile = (a, b) => execFileSync("sha256sum", [a, b], { encoding: "utf8" }).split("\n").slice(0, 2).map((l) => l.slice(0, 64)).reduce((p, q) => p === q);
