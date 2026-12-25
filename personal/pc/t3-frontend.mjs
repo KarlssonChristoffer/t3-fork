@@ -84,6 +84,20 @@ export function isInside(path, folder) {
   return way !== "" && way !== ".." && !way.startsWith(`..${sep}`) && !isAbsolute(way);
 }
 
+/** False when a folder on the way from `root` to `path` is a link: what is behind it is not ours. */
+export function isPlainWay(root, path) {
+  for (let at = dirname(path); isInside(at, root); at = dirname(at)) {
+    const stat = fs.lstatSync(at, { throwIfNoEntry: false });
+    if (stat && !stat.isDirectory()) return false;
+  }
+  return true;
+}
+
+export function requirePlainWay(root, paths) {
+  const odd = paths.find((path) => !isPlainWay(root, path));
+  if (odd) throw new Error(`a link leads out of our folder on the way to ${odd}`);
+}
+
 /** Makes a new or empty folder ours, and refuses any other that isn't already. */
 export function claim(folder) {
   if (!isAbsolute(folder)) throw new Error("the folder must be an absolute path");
@@ -220,13 +234,13 @@ export function parseList(text, expected) {
 }
 
 export function seal(build, version) {
-  fs.rmSync(join(build, SEAL), { force: true });
   if (!isVersion(version)) throw new Error(`not an exact version: ${version}`);
   requirePlausible(version);
+  const present = filesIn(build).filter((name) => name !== SEAL);
   // The app loads none of these: Vite's own list, files for a public web site, and source maps.
-  for (const name of [".vite", ".well-known"]) fs.rmSync(join(build, name), { recursive: true, force: true });
-  for (const name of filesIn(build)) if (name.endsWith(".map")) fs.rmSync(join(build, name));
-  const files = filesIn(build)
+  const useless = present.filter((name) => /^\.(vite|well-known)\//.test(name) || name.endsWith(".map"));
+  const files = present
+    .filter((name) => !useless.includes(name))
     .toSorted()
     .map((name) => {
       const bytes = fs.readFileSync(join(build, name));
@@ -235,6 +249,9 @@ export function seal(build, version) {
   const list = JSON.stringify({ version, files });
   parseList(list, version);
   pageOf(fs.readFileSync(join(build, "index.html"), "utf8"), version);
+  // Nothing can refuse the build from here on, so now it may be changed.
+  for (const name of [SEAL, ...useless]) fs.rmSync(join(build, name), { force: true });
+  for (const name of [".vite", ".well-known"]) removeEmpty(join(build, name));
   writeWhole(join(build, SEAL), list);
   return { version, files: files.length, bytes: files.reduce((sum, { size }) => sum + size, 0) };
 }
@@ -360,6 +377,7 @@ function placeRootFiles(live, version) {
   for (const file of list.files) {
     if (file.name.startsWith("assets/") || file.name === "index.html") continue;
     try {
+      requirePlainWay(live, [join(live, file.name)]);
       if (!holds(join(live, file.name), file))
         writeWhole(join(live, file.name), fs.readFileSync(placeOf(live, list, file.name)));
     } catch (error) {
@@ -371,21 +389,25 @@ function placeRootFiles(live, version) {
 /** The app opens nothing at all without this page. */
 export const hasPicker = (live) => readOrNull(join(live, "index.html"))?.toString().endsWith(PICKER_END) === true;
 
-/** The app reloads its window whenever index.html changes, so a newer picker waits until the app is closed. */
+/**
+ * The app reloads its window whenever index.html changes, so a newer picker waits until the app is closed.
+ * True when one is waiting.
+ */
 export function placePicker(live, appRunning) {
   requireOurs(live);
   const picker = fs.readFileSync(PICKER);
-  if (readOrNull(join(live, "index.html"))?.equals(picker)) return;
+  if (readOrNull(join(live, "index.html"))?.equals(picker)) return false;
   if (hasPicker(live)) {
     let running;
     try {
       running = appRunning();
     } catch {
-      return;
+      return true;
     }
-    if (running.length > 0) return;
+    if (running.length > 0) return true;
   }
   writeWhole(join(live, "index.html"), picker);
+  return false;
 }
 
 function requireNoClash(live, list) {
@@ -425,6 +447,7 @@ export function add(build, folder, { move = false, reserve, appRunning = () => [
   requireRoom(live, list);
   requireNoClash(live, list);
   const wanted = wantedIn(live);
+  requirePlainWay(live, [...files.map((file) => place(live, file)), join(ownFolder(live, list), LIST)]);
 
   placePicker(live, appRunning);
   const current = fs.existsSync(listPath(live, version)) ? listOf(live, version).id : undefined;
@@ -470,6 +493,7 @@ export function prune(live, installed, { previous, offered = [], appRunning }) {
   const keep = new Set([installed, previous, ...ranked.slice(0, KEEP_NEWEST)]);
   let removed = 0;
   const remove = (path) => {
+    if (!isPlainWay(live, path)) return true; // behind a link nothing is ours, whatever its name
     try {
       fs.rmSync(path);
       removed += 1;
@@ -514,6 +538,7 @@ export function prune(live, installed, { previous, offered = [], appRunning }) {
   for (const { all, own, folder } of doomed) {
     // The list goes last: as long as a file is left, the next run must know its name.
     if (all.every((path) => needed.has(key(path)) || remove(path))) own.every(remove);
+    if (!isPlainWay(live, folder)) continue;
     removeEmpty(folder);
     removeEmpty(dirname(folder), false);
   }
@@ -541,12 +566,14 @@ export function removeEmpty(folder, inside = true) {
 }
 
 /** Empties a half-fetched build's folder of what its own list names. Returns whether anything is left. */
-export function discard(build) {
+export function discard(work, build) {
+  if (!isPlainWay(work, join(build, SEAL))) return true;
   let names = [];
   try {
     names = parseList(fs.readFileSync(join(build, SEAL), "utf8")).files.map(({ name }) => name);
   } catch {} // cut off: then nothing had been fetched yet
-  for (const name of [...names, SEAL]) if (fs.lstatSync(join(build, name), { throwIfNoEntry: false })?.isFile()) fs.rmSync(join(build, name));
+  for (const name of [...names, SEAL])
+    if (isPlainWay(work, join(build, name)) && fs.lstatSync(join(build, name), { throwIfNoEntry: false })?.isFile()) fs.rmSync(join(build, name));
   for (const name of fs.existsSync(build) ? fs.readdirSync(build) : []) if (TEMPORARY.test(name)) fs.rmSync(join(build, name));
   removeEmpty(build);
   return fs.existsSync(build);

@@ -9,11 +9,14 @@ param(
   [string]$Frontend = "$env:LOCALAPPDATA\t3-frontend",
   [string]$AppExe = "$env:LOCALAPPDATA\Programs\t3-code-desktop\T3 Code (Nightly).exe",
   [string]$Scripts = "$env:LOCALAPPDATA\t3-frontend-pull",
-  [string]$TaskName = 'T3 frontend builds'
+  [ValidatePattern('^\w[\w .-]*$')][string]$TaskName = 'T3 frontend builds',
+  [int]$WaitSeconds = 600
 )
 $ErrorActionPreference = 'Stop'
 $files = 'pull.mjs', 't3-frontend.mjs', 'frontend-picker.html'
 $marker = '.t3-frontend'
+$description = 'Fetches new T3 Code frontend builds. Made by install-task.ps1.'
+$lastRun = "$Scripts\last-run.json"
 
 # Everything is under %LOCALAPPDATA%, where other accounts of this PC can't write, and only in folders of our own.
 function Assert-OurFolder([string]$Path) {
@@ -64,7 +67,7 @@ function Get-TaskXml([string]$Node) {
 <?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>Fetches new T3 Code frontend builds. Made by install-task.ps1.</Description>
+    <Description>$description</Description>
   </RegistrationInfo>
   <Triggers>
     <LogonTrigger>
@@ -116,10 +119,28 @@ function Get-TaskXml([string]$Node) {
 "@
 }
 
+function Get-NamedTask { Get-ScheduledTask -TaskName $TaskName -TaskPath '\' -ErrorAction SilentlyContinue }
+
+function Test-OurTask($Task) {
+  $exec = @($Task.Actions)
+  $Task.Description -eq $description -and $exec.Count -eq 1 -and
+    $exec[0].Execute -like '*\conhost.exe' -and $exec[0].Arguments -like '--headless *\pull.mjs" *'
+}
+
+function Assert-TaskIsOurs {
+  $task = Get-NamedTask
+  if ($task -and -not (Test-OurTask $task)) { throw "There is another task named '$TaskName' that this script did not make. Nothing was changed; use -TaskName" }
+}
+
+function Get-LastRun {
+  if (-not (Test-Path -LiteralPath $lastRun)) { return }
+  try { Get-Content -LiteralPath $lastRun -Raw -Encoding UTF8 | ConvertFrom-Json } catch {}
+}
+
 # Ending the task ends conhost but can leave the node it started. That one is found by the process number it
 # wrote down itself, and ended only if its start time and command line fit too.
 function Stop-Run {
-  if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName $TaskName }
+  if (Get-NamedTask) { Stop-ScheduledTask -TaskName $TaskName -TaskPath '\' }
   $record = "$Frontend-work\run.json"
   if (-not (Test-Path -LiteralPath "$Frontend-work\$marker") -or -not (Test-Path -LiteralPath $record)) { return }
   try { $run = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json } catch { return }
@@ -136,25 +157,38 @@ switch ($Action) {
   'xml' { Get-TaskXml (Get-NodePath) }
   'install' {
     $xml = Get-TaskXml (Get-NodePath)
+    Assert-TaskIsOurs
     if (-not (Test-Path -LiteralPath $AppExe)) { throw "The app is not at $AppExe" }
     Stop-Run
     New-Item -ItemType Directory -Force -Path $Scripts | Out-Null
     Set-Content -LiteralPath "$Scripts\$marker" -Value 'Made by install-task.ps1' -Encoding ASCII
     foreach ($file in $files) { Copy-Item -LiteralPath "$PSScriptRoot\$file" -Destination $Scripts -Force }
-    Register-ScheduledTask -TaskName $TaskName -Xml $xml -Force | Out-Null
-    Start-ScheduledTask -TaskName $TaskName
-    "Installed '$TaskName'. The first run has started."
-    "In half a minute, choose View > Use Custom Frontend in the app and pick: $Frontend"
+    if (Test-Path -LiteralPath $lastRun) { Remove-Item -LiteralPath $lastRun -Force }
+    Register-ScheduledTask -TaskName $TaskName -TaskPath '\' -Xml $xml -Force | Out-Null
+    Start-ScheduledTask -TaskName $TaskName -TaskPath '\'
+    "Installed '$TaskName'. Waiting for its first run, at most $WaitSeconds seconds."
+    $until = (Get-Date).AddSeconds($WaitSeconds)
+    while (-not ($run = Get-LastRun) -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 500 }
+    if ($run -and $run.installedReady) {
+      "Ready. In the app, choose View > Use Custom Frontend and pick this folder: $Frontend"
+      if ($run.error) { "The run also had a problem: $($run.error)" }
+    } else {
+      $reason = if (-not $run) { "the first run has not finished after $WaitSeconds seconds" }
+        elseif ($run.error) { $run.error } else { 'the installed app has no build yet' }
+      "Not ready: $reason"
+      "Don't choose $Frontend in the app yet. The task tries again every 10 minutes; ask with: status"
+    }
   }
   'uninstall' {
     Assert-Folders
+    Assert-TaskIsOurs
     Stop-Run
-    if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
-      Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+    if (Get-NamedTask) {
+      Unregister-ScheduledTask -TaskName $TaskName -TaskPath '\' -Confirm:$false
       "Removed the task '$TaskName'"
     }
     if (Test-Path -LiteralPath "$Scripts\$marker") {
-      foreach ($file in $files + $marker) {
+      foreach ($file in $files + 'last-run.json' + $marker) {
         if (Test-Path -LiteralPath "$Scripts\$file") { Remove-Item -LiteralPath "$Scripts\$file" -Force }
       }
       if (-not (Get-ChildItem -LiteralPath $Scripts -Force)) { Remove-Item -LiteralPath $Scripts }
@@ -165,17 +199,27 @@ switch ($Action) {
     "The builds are kept because the app may be using them. To remove them: choose Restore Bundled Frontend in the app's View menu, then delete those folders."
   }
   'status' {
-    $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    $task = Get-NamedTask
     if (-not $task) { "'$TaskName' is not installed" }
+    elseif (-not (Test-OurTask $task)) { "'$TaskName' is a task that this script did not make" }
     else {
       $info = $task | Get-ScheduledTaskInfo
       "'$TaskName': $($task.State), last start $($info.LastRunTime), next $($info.NextRunTime)"
     }
+    $run = Get-LastRun
+    if (-not $run) { 'WARNING: no finished run is on record' }
+    else {
+      $age = [DateTimeOffset]::UtcNow - [DateTimeOffset]::Parse($run.time, [Globalization.CultureInfo]::InvariantCulture)
+      "Last finished run: $([int]$age.TotalMinutes) minutes ago ($($run.time))"
+      if ([Math]::Abs($age.TotalMinutes) -gt 30) { 'WARNING: that is more than 30 minutes ago; it should run every 10' }
+      if ($run.error) { "PROBLEM in that run: $($run.error)" }
+      "The installed app $(if ($run.installedReady) { 'has' } else { 'does NOT have' }) its build"
+      if ($run.pickerWaiting) { 'A new version of the page that opens the builds is waiting until the app has been closed' }
+    }
     $state = "$Frontend-work\state.json"
     if (Test-Path -LiteralPath $state) {
       $last = Get-Content -LiteralPath $state -Raw -Encoding UTF8 | ConvertFrom-Json
-      "Last finished run: $($last.time)"
-      $last.status | Format-List
+      "Builds at the last complete run ($($last.time)): $($last.status.ready -join ', ')"
       if ($last.unknown) { "Not ours, left alone in ${Frontend}: $($last.unknown -join ', ')" }
     }
   }
