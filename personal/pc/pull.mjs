@@ -1,7 +1,8 @@
 // Fetches the builds this computer needs from the build machine, over the user's own ssh. Run every 10 minutes.
 //   node pull.mjs <ssh host> <remote folder> <frontend folder> <app exe>
-// The remote folder is relative to the home folder there and holds <version>/ folders made by `t3-frontend.mjs seal`.
-// Each run leaves pc-status.json there: { time, installed, installedReady, ready, error }.
+// The remote folder is absolute, or relative to the home folder there, and holds <version>/ folders made by `t3-frontend.mjs seal`.
+// Each run leaves pc-status.json there: { time, installed, installedReady, ready, lists, error };
+// lists has the sha256 of the t3-build.json of each ready version.
 // <frontend folder>-work holds the half-fetched build and state.json. It is outside the folder the app serves.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -148,9 +149,10 @@ async function fetchBuild({ connect, folder, live, work, version, reserve }) {
     for (const name of fs.readdirSync(incoming))
       if (name !== version) fs.rmSync(join(incoming, name), { recursive: true, force: true });
   const text = await remote(connect, `cat '${folder}/${version}/${SEAL}'`, { read: readText(MAX_LIST_BYTES) });
-  const { files } = parseList(text, version);
-  const missing = files.filter(
-    (file) => !holds(placeOf(live, version, file.name), file) && !holds(join(target, file.name), file),
+  const list = parseList(text, version);
+  frontend.requireRoom(live, list);
+  const missing = list.files.filter(
+    (file) => !holds(placeOf(live, list, file.name), file) && !holds(join(target, file.name), file),
   );
   const bytes = missing.reduce((sum, { size }) => sum + size, 0);
   frontend.requireSpace(live, bytes, reserve);
@@ -187,9 +189,9 @@ function installedVersion(exe, state, readVersion) {
 }
 
 /** One run. Returns the status that the build machine was given. */
-export async function pull({ connect, folder, live, exe, readVersion = frontend.appVersion, reserve, now = Date.now }) {
+export async function pull({ connect, folder, live, exe, readVersion = frontend.appVersion, readStart = frontend.appStarted, reserve, now = Date.now }) {
   // Also keeps the folder name safe to put between quotes in the remote command.
-  if (!/^\w[\w./-]*$/.test(folder) || folder.split("/").includes("..")) throw new Error("not a plain remote folder");
+  if (!/^\/?\w[\w./-]*$/.test(folder) || folder.split("/").includes("..")) throw new Error("not a plain remote folder");
   if (!isAbsolute(live)) throw new Error("the frontend folder must be an absolute path");
   live = resolve(live);
   const work = join(dirname(live), `${basename(live)}-work`);
@@ -212,39 +214,51 @@ export async function pull({ connect, folder, live, exe, readVersion = frontend.
       installed: state.installed ?? null,
       installedReady: ready.includes(state.installed),
       ready,
+      lists: Object.fromEntries(ready.map((version) => [version, frontend.listOf(live, version).hash])),
       error: errors[0] ?? null,
     };
   };
   const tell = `cat > '${folder}/pc-status.json.tmp' && mv '${folder}/pc-status.json.tmp' '${folder}/pc-status.json'`;
   const stamped = (value) => `${JSON.stringify({ time: new Date(now()).toISOString(), ...value })}\n`;
 
-  await attempt(() => installedVersion(exe, state, readVersion));
   await attempt(() => {
     const full = !(now() - state.fullCheck < FULL_CHECK_MS) || now() < state.fullCheck;
     const problems = frontend.heal(live, full);
     if (full) state.fullCheck = now();
     if (problems.length > 0) console.error(problems.join("\n"));
   });
-  const tidy = () => attempt(() => isVersion(state.installed) && frontend.prune(live, state.installed, [state.previous]));
+  const tidy = () =>
+    attempt(() => {
+      // Read again: the app may have been updated during the transfer and have opened a build replaced by it.
+      installedVersion(exe, state, readVersion);
+      frontend.prune(live, state.installed, { previous: state.previous, appStarted: () => readStart(exe), now: now() });
+    });
   await tidy();
 
   const sent = status();
   const answer = await attempt(() =>
-    remote(connect, `${tell} && cd '${folder}' && for f in */${SEAL}; do echo "\${f%/*}"; done`, {
+    remote(connect, `${tell} && cd '${folder}' && for f in */${SEAL}; do [ ! -f "$f" ] || sha256sum "$f"; done`, {
       input: stamped(sent),
       read: readText(100_000),
     }),
   );
   const fetched = [];
   if (answer !== undefined) {
-    const offered = answer.split("\n").filter(isVersion).toSorted(newestFirst);
+    const offered = new Map();
+    for (const line of answer.split("\n")) {
+      const [, hash, version] = /^([0-9a-f]{64}) [ *](.+)\/t3-build\.json$/.exec(line) ?? [];
+      if (isVersion(version)) offered.set(version, hash);
+    }
     const ready = sent.ready;
+    // The same version is built again after a change to our own code; its list then has another hash.
+    const outdated = (version) => offered.has(version) && offered.get(version) !== sent.lists[version];
     const wanted = new Set();
-    if (offered.includes(state.installed) && !sent.installedReady) wanted.add(state.installed);
-    const newest = offered[0];
+    if (outdated(state.installed)) wanted.add(state.installed);
+    const newest = [...offered.keys()].toSorted(newestFirst)[0];
     // Older than what is here already: it would only be removed again.
     const known = [state.installed, ready[0]].filter(isVersion);
-    if (newest && known.every((version) => newestFirst(newest, version) < 0)) wanted.add(newest);
+    if (newest && outdated(newest) && (ready.includes(newest) || known.every((version) => newestFirst(newest, version) < 0)))
+      wanted.add(newest);
     for (const version of wanted) {
       const done = await attempt(() => fetchBuild({ connect, folder, live, work, version, reserve }));
       if (done) fetched.push(done);

@@ -24,7 +24,7 @@ function Get-NodePath {
 
 function Get-TaskXml([string]$Node) {
   if ($SshHost -notmatch '^[A-Za-z0-9][\w.@-]*$') { throw 'Give -SshHost' }
-  if ($RemoteFolder -notmatch '^\w[\w./-]*$') { throw 'Give -RemoteFolder, relative to the home folder there' }
+  if ($RemoteFolder -notmatch '^/?\w[\w./-]*$') { throw 'Give -RemoteFolder, absolute or relative to the home folder there' }
   $values = @($Node, "$Scripts\pull.mjs", $SshHost, $RemoteFolder, $Frontend, $AppExe)
   foreach ($value in $values) { if ($value -match '"|\\$') { throw "Not usable in a command line: $value" } }
   foreach ($path in $Scripts, $Frontend, $AppExe) {

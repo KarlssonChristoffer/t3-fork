@@ -3,13 +3,14 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { pull, sshTo, unpack } from "./pull.mjs";
-import { check, parseList, readyBuilds, seal } from "./t3-frontend.mjs";
+import { check, listOf, parseList, readyBuilds, seal } from "./t3-frontend.mjs";
 
 const root = fs.mkdtempSync(join(tmpdir(), "t3-pull-"));
 after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
@@ -42,9 +43,15 @@ function setup() {
       machine.calls += 1;
       return [bash, ["-c", `cd "$0" && ${command}`, join(base, "home").replaceAll("\\", "/")]];
     },
+    // A rebuild takes the place of the old folder in one step, like the builder does it.
+    rebuild(n, files) {
+      fs.renameSync(join(machine.out, version(n)), join(base, `old${(count += 1)}`));
+      machine.build(n, files);
+    },
+    hash: (n) => createHash("sha256").update(fs.readFileSync(join(machine.out, version(n), "t3-build.json"))).digest("hex"),
     status: () => JSON.parse(fs.readFileSync(join(machine.out, "pc-status.json"), "utf8")),
     run: (more) =>
-      pull({ connect: machine.connect, folder: "out", live: machine.live, exe: app, readVersion: () => machine.installed, reserve: 0, ...more }),
+      pull({ connect: machine.connect, folder: "out", live: machine.live, exe: app, readVersion: () => machine.installed, readStart: () => null, reserve: 0, ...more }),
   };
   fs.mkdirSync(machine.out, { recursive: true });
   machine.install(1);
@@ -61,7 +68,8 @@ test("first run fetches the installed version's build and the newest, and then h
   for (const n of [1, 3]) check(machine.live, version(n));
   const { time, ...status } = machine.status();
   assert.ok(Math.abs(Date.now() - Date.parse(time)) < 60_000);
-  assert.deepEqual(status, { installed: version(1), installedReady: true, ready: [version(3), version(1)], error: null });
+  const lists = Object.fromEntries([3, 1].map((n) => [version(n), machine.hash(n)]));
+  assert.deepEqual(status, { installed: version(1), installedReady: true, ready: [version(3), version(1)], lists, error: null });
 
   machine.calls = 0;
   const before = fs.statSync(join(machine.live, "index.html")).mtimeMs;
@@ -85,6 +93,61 @@ test("over many nightlies it keeps the installed build, the one before it and th
     await machine.run();
   }
   assert.deepEqual(readyBuilds(machine.live), [6, 5, 4, 1].map(version)); // an app still open may run 1
+});
+
+test("a rebuild of the installed and of the newest version is fetched, an old one of another is not", async () => {
+  const machine = setup();
+  for (const n of [1, 2]) machine.build(n);
+  await machine.run();
+  machine.build(3);
+  await machine.run(); // 1 installed, 2 and 3 newest
+  const picker = fs.statSync(join(machine.live, "index.html")).mtimeMs;
+  for (const n of [1, 2, 3]) machine.rebuild(n, { "assets/mine-b.js": `new ${n}`, "index.html": `<html><head></head>again ${n}</html>` });
+  fs.rmSync(join(machine.out, version(2), "assets/mine-b.js"));
+  const { fetched, error } = await machine.run({ readStart: () => 0 });
+  assert.equal(error, "assets/mine-b.js has other content in " + version(1));
+  // Real asset names carry their content's hash; give them that and it works.
+  for (const n of [1, 3]) machine.rebuild(n, { [`assets/mine-b${n}.js`]: `new ${n}`, "index.html": `<html><head></head>again ${n}</html>` });
+  const again = await machine.run({ readStart: () => 0 });
+  assert.equal(again.error, null);
+  assert.deepEqual([...fetched, ...again.fetched].map((build) => build.version).slice(-1), [version(3)]);
+  for (const n of [1, 3]) {
+    check(machine.live, version(n));
+    assert.equal(listOf(machine.live, version(n)).hash, machine.hash(n));
+    assert.equal(machine.status().lists[version(n)], machine.hash(n));
+    assert.match(fs.readFileSync(join(machine.live, "builds", `${version(n)}.html`), "utf8"), new RegExp(`again ${n}`));
+  }
+  assert.notEqual(machine.status().lists[version(2)], machine.hash(2));
+  assert.equal(fs.statSync(join(machine.live, "index.html")).mtimeMs, picker);
+  machine.calls = 0;
+  await machine.run();
+  assert.equal(machine.calls, 1);
+});
+
+test("a build swapped while it is being copied is refused, and the next round gets the new one", async () => {
+  const machine = setup();
+  machine.build(1);
+  await machine.run();
+  machine.rebuild(1, { "assets/main-1.js": "1".repeat(1000), "assets/second-b.js": "second" });
+  const swap = (command) => {
+    if (command.includes("gzip")) machine.rebuild(1, { "assets/third-c.js": "third" });
+    return machine.connect(command);
+  };
+  const { error } = await machine.run({ connect: swap });
+  assert.match(error, /build machine|refused/);
+  check(machine.live, version(1));
+  assert.ok(!fs.existsSync(join(machine.live, "assets/second-b.js")));
+  assert.equal((await machine.run()).error, null);
+  check(machine.live, version(1));
+  assert.equal(listOf(machine.live, version(1)).hash, machine.hash(1));
+});
+
+test("the remote folder may be absolute", async () => {
+  const machine = setup();
+  machine.build(1);
+  const folder = machine.out.replaceAll("\\", "/").replace(/^([A-Za-z]):/, (_, drive) => `/${drive.toLowerCase()}`);
+  assert.equal((await machine.run({ folder })).error, null);
+  check(machine.live, version(1));
 });
 
 test("an app newer than any build is reported, and nothing older is fetched", async () => {
@@ -160,7 +223,7 @@ test("killed while receiving, a rerun uses what had arrived", async () => {
   const child = spawn(process.execPath, ["--input-type=module", "-e", `
     import { pull } from ${JSON.stringify(new URL("pull.mjs", import.meta.url).href)};
     const [bash, home, live, exe] = process.argv.slice(1);
-    await pull({ connect: (c) => [bash, ["-c", 'cd "$0" && ' + c, home]], folder: "out", live, exe, readVersion: () => "${version(1)}", reserve: 0 });
+    await pull({ connect: (c) => [bash, ["-c", 'cd "$0" && ' + c, home]], folder: "out", live, exe, readVersion: () => "${version(1)}", readStart: () => null, reserve: 0 });
   `, bash, join(machine.out, "..").replaceAll("\\", "/"), machine.live, join(machine.out, "../../app.exe")]);
   const gone = new Promise((done) => child.once("exit", done));
   while (child.exitCode === null && !(fs.existsSync(incoming) && fs.readdirSync(incoming).length > 5))
@@ -214,7 +277,7 @@ test("the archive may hold exactly the files asked for", async () => {
 test("hosts and folders can't carry options or commands", async () => {
   for (const host of ["-oProxyCommand=x", "a b", "a;b", "", "$(x)"]) assert.throws(() => sshTo(host), /host name/);
   const machine = setup();
-  for (const folder of ["../x", "a/../b", "a'b", "/etc", "-x", "~/x", "a b", ""])
+  for (const folder of ["../x", "a/../b", "a'b", "//x", "/", "/a/../b", "/a;b", "-x", "~/x", "a b", ""])
     await assert.rejects(machine.run({ folder }), /plain remote folder/);
   await assert.rejects(machine.run({ live: "relative" }), /absolute/);
   const args = sshTo("box")("true").join(" ");
