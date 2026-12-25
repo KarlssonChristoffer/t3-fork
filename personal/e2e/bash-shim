@@ -1,0 +1,5 @@
+#!/bin/bash
+# After an update the app relaunches itself through `bash -p -c`, without its arguments. This only puts the
+# debugging port back, so the test can look inside the relaunched app too.
+case "$1 $2" in "-p -c") exec /bin/bash "$@" --remote-debugging-port=9222 ;; esac
+exec /bin/bash "$@"
