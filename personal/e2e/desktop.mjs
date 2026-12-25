@@ -212,7 +212,7 @@ const scenarios = {
     await t.sleep(300);
     t.shot("button-2-refused");
     const why = refused ? await refusal.innerText() : "";
-    t.expect("button: refuses while an agent works, and names the thread", /“Release launch check” \([^)]*agent working/.test(why), why.slice(0, 90));
+    t.expect("button: refuses while an agent works, and names the thread and nothing else", why.includes("“Release launch check” (agent working)."), why.slice(0, 90));
     t.expect("button: does not name the watched pull request", refused && !/Second thread|pull request/.test(why));
     await t.sleep(5000);
     t.expect("button: nothing was downloaded meanwhile", (await t.updateState(page)).status === "available", (await t.updateState(page)).status);
