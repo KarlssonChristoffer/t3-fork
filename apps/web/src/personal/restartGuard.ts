@@ -22,7 +22,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { serverEnvironment } from "../state/server";
 import { isBuildReady, servedFromOwnFolder } from "./buildReady";
 import { readSshServer } from "./sshServers";
-import { type LocalUpdate, updateAnyway } from "./updateAnyway";
+import { confirmUnseen, type LocalUpdate, updateAnyway } from "./updateAnyway";
 import { readThreads, threadsWithWork, workBesideThreads, workMessage } from "./work";
 
 // Longer than ssh's own limit for reaching a machine, so one that is off is known to be off.
@@ -88,9 +88,11 @@ async function look(
     const at = ({ label }: Server) => (now.length > 1 ? ` on ${label}` : "");
     return {
       work: now.flatMap((server) =>
-        [...liveWork(server), ...(beside.get(server.id) ?? [])].map((line) => line + at(server)),
+        [...liveWork(server), ...(beside.get(server.id)?.work ?? [])].map(
+          (line) => line + at(server),
+        ),
       ),
-      unseen: now.filter((server) => !isLive(server) || !beside.get(server.id)),
+      unseen: now.filter((server) => !isLive(server) || beside.get(server.id)?.complete !== true),
     };
   };
 }
@@ -130,21 +132,17 @@ const sshTargets = (entry: ConnectionCatalogEntry, routeId?: string) =>
     return target._tag === "SshConnectionTarget" ? [null] : [];
   });
 
-/** T3 servers on other machines that this app launched over SSH. It stops them when it closes. */
+/**
+ * T3 servers on other machines that this app launched over SSH. It stops them when it closes, and
+ * one it cannot reach then when it comes back newer, because it replaces an older server it finds.
+ */
 function sshServersOfApp(): ReadonlyArray<Server> {
   const { isReady, entries } = catalog();
   if (!isReady) return [{ id: "catalog", environmentId: null, label: "your saved machines" }];
   return Array.from(entries).flatMap(([environmentId, entry]) => {
     // Switching a machine off has already closed its tunnel and stopped its server.
     if (!entry.enabled) return [];
-    const kinds = sshTargets(entry).map((target) =>
-      target === null ? "stops" : readSshServer(target),
-    );
-    const { live, threads } = readThreads(environmentId);
-    // An app that comes back newer replaces the server it finds, so a machine that dropped out
-    // while it worked still counts.
-    const leftWorking = kinds.includes("none") && !live && threadsWithWork(threads).length > 0;
-    return kinds.includes("stops") || leftWorking
+    return sshTargets(entry).some((target) => target === null || readSshServer(target) === "stops")
       ? [{ id: environmentId, environmentId, label: entry.target.label }]
       : [];
   });
@@ -159,16 +157,39 @@ export async function requireNoWorkInApp(): Promise<void> {
   if (unseen.length > 0) throw new Error(unseenMessage(unseen));
 }
 
+/** Servers the user agreed to update unseen, until the next attempt. */
+const acceptedUnseen = new Set<EnvironmentId>();
+
 /** Undefined means this one server may restart. */
 export async function serverRestartDenial(
   environmentId: EnvironmentId,
 ): Promise<string | undefined> {
-  const entry = catalog().entries.get(environmentId);
-  const server = { id: environmentId, environmentId, label: entry?.target.label ?? "that server" };
-  const { work, unseen } = // A server too old for this window never comes into view.
-    (await look(() => [server], entry?.unsupportedReason === undefined ? APPEAR_MS : 0))();
+  const { work, unseen } = await lookAtServer(environmentId);
   if (work.length > 0) return workMessage(work);
   return unseen.length > 0 ? unseenMessage(unseen) : undefined;
+}
+
+/** The same for an update. The user may let it go on unseen, or it could never repair a server. */
+export async function serverUpdateDenial(
+  environmentId: EnvironmentId,
+  quiet = false,
+): Promise<string | undefined> {
+  acceptedUnseen.delete(environmentId);
+  const { work, unseen } = await lookAtServer(environmentId);
+  if (work.length > 0) return workMessage(work);
+  if (unseen.length === 0) return undefined;
+  if (quiet || !(await confirmUnseen(unseen))) return unseenMessage(unseen);
+  const now = await lookAtServer(environmentId, 0);
+  if (now.work.length > 0) return workMessage(now.work);
+  acceptedUnseen.add(environmentId);
+  return undefined;
+}
+
+async function lookAtServer(environmentId: EnvironmentId, appearMs = APPEAR_MS): Promise<Found> {
+  const entry = catalog().entries.get(environmentId);
+  const server = { id: environmentId, environmentId, label: entry?.target.label ?? "that server" };
+  // A server too old for this window never comes into view.
+  return (await look(() => [server], entry?.unsupportedReason === undefined ? appearMs : 0))();
 }
 
 /**
@@ -228,7 +249,11 @@ export async function prepareServerUpdate(
     const error = isAtomCommandInterrupted(staged) ? null : squashAtomCommandFailure(staged);
     return error instanceof Error ? error.message : "The download was interrupted.";
   }
-  return serverRestartDenial(environmentId);
+  const { work, unseen } = await lookAtServer(environmentId);
+  if (work.length > 0) return workMessage(work);
+  return unseen.length > 0 && !acceptedUnseen.has(environmentId)
+    ? unseenMessage(unseen)
+    : undefined;
 }
 
 /** False when our UI for the version the app would download is missing. */

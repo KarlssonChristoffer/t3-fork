@@ -47,6 +47,16 @@ describe("threadWork", () => {
     expect(threadWork({ ...idle, pendingBackgroundTasks })).toBeNull();
   });
 
+  it("does not call an ordinary running turn queued, which blocks a handoff too", () =>
+    expect(
+      threadWork({
+        ...idle,
+        status: "running",
+        activityRunStatus: "running",
+        handoffBlocked: true,
+      }),
+    ).toBe("agent working"));
+
   it.each([
     ["a queued turn", { status: "queued" }, "queued message"],
     ["a turn held behind a failed one", { status: "failed", handoffBlocked: true }, "queued"],
@@ -89,7 +99,9 @@ it("counts a scheduled task that runs, waits in the queue or is about to start",
   expect(scheduledTaskHasWork({ ...task, lastRunStatus: "running" }, now)).toBe(true);
   expect(scheduledTaskHasWork({ ...task, lastRunQueued: true }, now)).toBe(true);
   expect(scheduledTaskHasWork({ ...task, lastRunInProgress: true }, now)).toBe(true);
-  const due = { ...task, nextRunAt: "2026-01-01T00:00:30.000Z" };
+  // Every minute: idle most of it, or it would hold back every restart.
+  expect(scheduledTaskHasWork({ ...task, nextRunAt: "2026-01-01T00:00:30.000Z" }, now)).toBe(false);
+  const due = { ...task, nextRunAt: "2026-01-01T00:00:05.000Z" };
   expect(scheduledTaskHasWork(due, now)).toBe(true);
   expect(scheduledTaskHasWork({ ...due, enabled: false }, now)).toBe(false);
 });

@@ -245,7 +245,7 @@ const ensureDesktopSshEnvironment = (
         return pending.promise;
       }
       const setup = {
-        promise: noteSshServer(target, true, () =>
+        promise: noteSshServer(target, () =>
           bridge.ensureSshEnvironment(target, {
             issuePairingToken: true,
             ...(claimTunnel ? { claimTunnel } : {}),
@@ -370,7 +370,7 @@ export const prepareDesktopSshEnvironment = Effect.fn("web.connectionPlatform.ss
     if (bearerToken !== undefined) {
       const bootstrap = yield* Effect.tryPromise({
         try: () =>
-          noteSshServer(input.target, false, () =>
+          noteSshServer(input.target, () =>
             bridge.ensureSshEnvironment(input.target, { issuePairingToken: false }),
           ),
         catch: sshPreparationError,

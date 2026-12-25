@@ -31,7 +31,13 @@ import { downloadLocalUpdate, installLocalUpdate } from "../components/sidebar/S
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentShell } from "../state/shell";
 import { environmentCatalog } from "../connection/catalog";
-import { mayCloseSsh, mayInstall, requireNoWorkInApp, prepareServerUpdate } from "./restartGuard";
+import {
+  mayCloseSsh,
+  mayInstall,
+  prepareServerUpdate,
+  requireNoWorkInApp,
+  serverUpdateDenial,
+} from "./restartGuard";
 import { noteSshServer } from "./sshServers";
 
 const live = vi.hoisted(() => ({ push: (_: OrchestrationV2ShellStreamItem) => {} }));
@@ -121,7 +127,7 @@ const withSshMachine = (threads: ReadonlyArray<unknown> | null) =>
       : value;
   });
 const connectSsh = (kind: "managed" | "external") =>
-  noteSshServer(SSH, false, async () => ({
+  noteSshServer(SSH, async () => ({
     target: SSH,
     httpBaseUrl: "",
     wsBaseUrl: "",
@@ -142,6 +148,8 @@ const archived = (threads: ReadonlyArray<unknown> = []) => ({
   threads,
 });
 
+let pushTasks = (_: ReadonlyArray<unknown>) => {};
+
 async function openIdleApp() {
   const thread = threadWithHistory("thread-a", 1);
   const stack = new AsyncDisposableStack();
@@ -153,7 +161,12 @@ async function openIdleApp() {
   );
   stack.use(
     answerRpc(WS_METHODS.scheduledTasksSubscribe, () =>
-      Stream.concat(Stream.make({ tasks: [] }), Stream.never),
+      Stream.callback((queue) =>
+        Effect.sync(() => {
+          pushTasks = (tasks) => void Queue.offerUnsafe(queue, { tasks });
+          pushTasks([]);
+        }),
+      ),
     ),
   );
   stack.use(
@@ -279,28 +292,23 @@ it("counts the server this app launched on an SSH machine, which an install stop
   await requireNoWorkInApp();
 });
 
-it("is not held up by an SSH machine that is off, unless it dropped out while it worked", async () => {
+it("names an SSH machine that is out of reach, where an agent can still work", async () => {
   await using app = await openIdleApp();
-  await connectSsh("managed");
-  await expect(
-    noteSshServer(SSH, false, () => Promise.reject(new Error("unreachable"))),
-  ).rejects.toThrow("unreachable");
-  {
-    const busy = {
-      ...Option.getOrThrow(shell().snapshot).threads[0]!,
-      activityRunStatus: "running",
-    };
-    using _machine = withSshMachine(null);
-    using _left = alter((atom, value) =>
-      atom === environmentShell.stateValueAtom(SSH_ID)
-        ? { status: "cached", snapshot: Option.some({ threads: [busy] }) }
-        : value,
-    );
-    using _hurry = hurry();
-    await expect(requireNoWorkInApp()).rejects.toThrow("cannot see Devbox");
-  }
   using _machine = withSshMachine(null);
-  expect(await app.install()).toBe(true);
+  using _hurry = hurry();
+  for (const kind of ["managed", "external"] as const) {
+    await connectSsh(kind);
+    await expect(
+      noteSshServer(SSH, () => Promise.reject(new Error("unreachable"))),
+    ).rejects.toThrow("unreachable");
+    expect(await app.install()).toBe(false);
+    expect(app.report).toHaveBeenLastCalledWith(
+      "Not updated yet",
+      expect.stringContaining("cannot see Devbox"),
+      expect.any(Function),
+    );
+  }
+  expect(await mayInstall("0.0.50-nightly.2", app.report, new Set([SSH_ID]))).toBe(true);
 });
 
 it("updates past a server that is down only after a separate, confirmed choice", async () => {
@@ -376,6 +384,19 @@ it("downloads a server's update first, then asks again before it restarts", asyn
         }
       : value,
   );
+  {
+    using _old = answerRpc(ORCHESTRATION_V2_WS_METHODS.getArchivedShellSnapshot, () =>
+      Effect.die("unknown method"),
+    );
+    using _staged = answerRpc(WS_METHODS.serverUpdateServer, () =>
+      Effect.succeed({ targetVersion: target.targetVersion, method: "boot-service" }),
+    );
+    expect(await prepareServerUpdate(target, true)).toContain("cannot see");
+    const accepted = serverUpdateDenial(ENVIRONMENT_ID);
+    await userEvent.click(page.getByRole("button", { name: "Confirm" }));
+    expect(await accepted).toBeUndefined();
+    expect(await prepareServerUpdate(target, true)).toBeUndefined();
+  }
   const requested = vi.fn();
   using _download = answerRpc(WS_METHODS.serverUpdateServer, (input) => {
     requested(input);
@@ -392,4 +413,30 @@ it("downloads a server's update first, then asks again before it restarts", asyn
     targetVersion: target.targetVersion,
     stageOnly: true,
   });
+});
+
+it("updates a server it can only partly read after a confirmed choice, but never past known work", async () => {
+  await using _app = await openIdleApp();
+  using _old = answerRpc(ORCHESTRATION_V2_WS_METHODS.getArchivedShellSnapshot, () =>
+    Effect.die("unknown method"),
+  );
+  const dialog = page.getByRole("alertdialog");
+
+  expect(await serverUpdateDenial(ENVIRONMENT_ID, true)).toContain("cannot see");
+  await expect.element(dialog).not.toBeInTheDocument();
+
+  const refused = serverUpdateDenial(ENVIRONMENT_ID);
+  await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+  expect(await refused).toContain("cannot see");
+
+  const accepted = serverUpdateDenial(ENVIRONMENT_ID);
+  await userEvent.click(dialog.getByRole("button", { name: "Confirm" }));
+  expect(await accepted).toBeUndefined();
+
+  // Work in the part that can be read still refuses, without a question.
+  pushTasks([{ title: "Nightly", enabled: true, nextRunAt: null, lastRunStatus: "running" }]);
+  await vi.waitFor(async () =>
+    expect(await serverUpdateDenial(ENVIRONMENT_ID, true)).toContain("scheduled task “Nightly”"),
+  );
+  expect(await serverUpdateDenial(ENVIRONMENT_ID)).toContain("scheduled task “Nightly”");
 });

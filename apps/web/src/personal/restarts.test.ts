@@ -9,7 +9,7 @@ const SRC = NodeURL.fileURLToPath(new URL("..", import.meta.url));
 const CALLS =
   /(?:\.|\(|await )(installUpdate|downloadUpdate|installDesktopUpdate|updateOutdatedServer|stageServerUpdate|reclaimDatabaseSpace|setServerExposureMode|setTailscaleServeEnabled|setWslBackendEnabled|setWslDistro|setWslOnly|setLocalEnvironmentEnabled|disconnectSshEnvironment)\b|(serverEnvironment\.updateServer|environmentCatalog\.(?:remove|removeRoute|setEnabled))\b/g;
 const GUARDS =
-  /\b(mayInstall|mayDownload|mayCloseSsh|prepareServerUpdate|requireNoWorkInApp|serverRestartDenial)\(/g;
+  /\b(mayInstall|mayDownload|mayCloseSsh|prepareServerUpdate|requireNoWorkInApp|serverRestartDenial|serverUpdateDenial)\(/g;
 
 const names = (code: string, pattern: RegExp) =>
   [...new Set(Array.from(code.matchAll(pattern), (match) => match[1] ?? match[2]))].sort();
@@ -29,7 +29,7 @@ it("knows every place that can stop a server, and its guard", () => {
 
   expect(found).toEqual({
     "components/ServerUpdateAction.tsx":
-      "2 calls: serverEnvironment.updateServer, updateOutdatedServer | 3 guards: prepareServerUpdate, serverRestartDenial",
+      "2 calls: serverEnvironment.updateServer, updateOutdatedServer | 3 guards: prepareServerUpdate, serverUpdateDenial",
     "components/chat/useSystemComposerBanners.tsx":
       "1 calls: environmentCatalog.setEnabled | 1 guards: mayCloseSsh",
     // Called only by installLocalUpdate, behind mayInstall.

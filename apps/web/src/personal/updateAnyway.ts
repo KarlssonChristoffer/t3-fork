@@ -17,6 +17,12 @@ export interface LocalUpdate {
   ) => Promise<boolean>;
 }
 
+export const confirmUnseen = async (unseen: ReadonlyArray<Server>): Promise<boolean> =>
+  (await requestConfirmDialog(
+    `Update without seeing ${unseen.map(({ label }) => label).join(", ")}?\nAgents that are working there are stopped, and what they have not finished can be lost.`,
+    { variant: "destructive" },
+  )) === true;
+
 /** The way out when a server that is down would otherwise hold back the update that repairs it. */
 export async function updateAnyway(
   version: string,
@@ -24,12 +30,7 @@ export async function updateAnyway(
   { downloadLocalUpdate, installLocalUpdate }: LocalUpdate,
 ): Promise<void> {
   const bridge = window.desktopBridge;
-  const labels = unseen.map(({ label }) => label).join(", ");
-  const confirmed = await requestConfirmDialog(
-    `Update without seeing ${labels}?\nAgents that are working there are stopped, and what they have not finished can be lost.`,
-    { variant: "destructive" },
-  );
-  if (bridge === undefined || confirmed !== true) return;
+  if (bridge === undefined || !(await confirmUnseen(unseen))) return;
   const downloaded =
     (await bridge.getUpdateState()).downloadedVersion === version
       ? version
