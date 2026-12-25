@@ -53,7 +53,7 @@ vi.mock(import("~/state/entities"), async (original) => ({
 }));
 vi.mock(import("~/personal/restartGuard"), async (original) => ({
   ...(await original()),
-  serverRestartDenial: testState.restartDenial,
+  serverUpdateDenial: testState.restartDenial,
   prepareServerUpdate: testState.prepare,
 }));
 vi.mock(import("~/state/use-atom-command"), async (original) => ({

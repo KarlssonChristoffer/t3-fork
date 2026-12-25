@@ -17,7 +17,8 @@ import { environmentShell } from "../state/shell";
 import { terminalEnvironment } from "../state/terminal";
 
 const ANSWER_MS = 10_000;
-const DUE_SOON_MS = 60_000;
+// A task that is only due starts after the restart just as well.
+const DUE_NOW_MS = 10_000;
 const NAMED = 3;
 
 export type Shell = Pick<
@@ -38,10 +39,14 @@ const quote = (text: string) => `â€œ${text.length > 60 ? `${text.slice(0, 59)}â€
 /** What a server restart would end in this thread, or null. */
 export function threadWork(thread: Shell): string | null {
   const reasons: string[] = [];
+  const working = (thread.activityRunStatus ?? null) !== null;
   if (thread.pendingRuntimeRequest !== null) reasons.push("waiting for your answer");
-  // A held message sits behind a run that ended, which hides it from `status`.
-  else if (thread.status === "queued" || thread.handoffBlocked) reasons.push("queued message");
-  if ((thread.activityRunStatus ?? null) !== null) reasons.push("agent working");
+  // A held message sits behind a run that ended, which hides it from `status`. A run that still
+  // works sets `handoffBlocked` too.
+  else if (thread.status === "queued" || (thread.handoffBlocked && !working)) {
+    reasons.push("queued message");
+  }
+  if (working) reasons.push("agent working");
   // The server stores a pull request watch and picks it up again when it starts.
   const tasks = (thread.pendingBackgroundTasks ?? []).filter(
     (task) => !isPullRequestWatchTask(task),
@@ -91,7 +96,9 @@ export function scheduledTaskHasWork(
   return (
     status === "running" ||
     status === "queued" ||
-    (task.enabled && task.nextRunAt !== null && Date.parse(task.nextRunAt) <= now + DUE_SOON_MS)
+    (task.enabled &&
+      task.nextRunAt !== null &&
+      Math.abs(Date.parse(task.nextRunAt) - now) <= DUE_NOW_MS)
   );
 }
 
@@ -123,7 +130,9 @@ async function newest<A, E>(
 }
 
 /** What the shell stream leaves out: archived threads, schedules, terminals and workflows. */
-export async function workBesideThreads(environmentId: EnvironmentId): Promise<string[] | null> {
+export async function workBesideThreads(
+  environmentId: EnvironmentId,
+): Promise<{ readonly work: ReadonlyArray<string>; readonly complete: boolean }> {
   const signal = AbortSignal.timeout(ANSWER_MS);
   const [archived, tasks, terminals, workflows] = await Promise.all([
     executeAtomQuery(
@@ -135,14 +144,15 @@ export async function workBesideThreads(environmentId: EnvironmentId): Promise<s
     newest(terminalEnvironment.metadata({ environmentId, input: null }), signal),
     newest(serverEnvironment.workflowsLive({ environmentId, input: {} }), signal),
   ]);
-  if (archived._tag !== "Success" || !tasks || !terminals || !workflows) return null;
   const now = Date.now();
-  return [
-    ...threadsWithWork(archived.value.threads).map((line) => `archived ${line}`),
-    ...tasks.tasks
+  const work = [
+    ...threadsWithWork(archived._tag === "Success" ? archived.value.threads : []).map(
+      (line) => `archived ${line}`,
+    ),
+    ...(tasks?.tasks ?? [])
       .filter((task) => scheduledTaskHasWork(task, now))
       .map((task) => `scheduled task ${quote(task.title)}`),
-    ...terminals
+    ...(terminals ?? [])
       .filter((terminal) => terminal.hasRunningSubprocess)
       .map((terminal) => {
         const thread = readThreads(environmentId).threads.find(
@@ -150,10 +160,11 @@ export async function workBesideThreads(environmentId: EnvironmentId): Promise<s
         );
         return `terminal ${quote(terminal.label)}${thread ? ` in ${quote(thread.title)}` : ""}`;
       }),
-    ...workflows.runs
+    ...(workflows?.runs ?? [])
       .filter((run) => run.status === "running")
       .map((run) => `workflow ${quote(run.title)}`),
   ];
+  return { work, complete: archived._tag === "Success" && !!tasks && !!terminals && !!workflows };
 }
 
 export function readThreads(environmentId: EnvironmentId) {

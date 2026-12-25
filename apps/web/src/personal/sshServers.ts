@@ -4,10 +4,10 @@ import type {
 } from "@t3tools/contracts/ipc";
 import { sshTargetKey } from "@t3tools/client-runtime/connection";
 
-// What closing this app does to the T3 server on an SSH machine. It stops one only through an open
-// tunnel, and not an `external` one, which someone else launched. `none`: the last attempt failed,
-// and that drops the tunnel; usually the machine is off. Anything unclear is `stops`.
-type SshServer = "stops" | "external" | "none";
+// What this app does to the T3 server on an SSH machine when it closes, or when it comes back newer:
+// it leaves an `external` one, which someone else launched, and `stops` its own. After a failed
+// attempt that is unclear, so it counts as `stops`: the server can still run there, and work.
+type SshServer = "stops" | "external";
 
 // Tunnels belong to the app, not to this page, so all windows and reloads share what is known.
 const STORAGE = "personal:ssh-servers";
@@ -34,7 +34,6 @@ function remember(targets: ReadonlyArray<DesktopSshEnvironmentTarget>, server: S
 /** Wraps the desktop call that opens a tunnel and keeps what its answer says about the server. */
 export async function noteSshServer(
   target: DesktopSshEnvironmentTarget,
-  pairing: boolean,
   ensure: () => Promise<DesktopSshEnvironmentBootstrap>,
 ): Promise<DesktopSshEnvironmentBootstrap> {
   const key = sshTargetKey(target);
@@ -47,8 +46,7 @@ export async function noteSshServer(
     );
     return answer;
   } catch (error) {
-    // Pairing comes after the tunnel, so a failure then can leave it open.
-    remember([target], pairing ? "stops" : "none");
+    remember([target], "stops");
     throw error;
   } finally {
     const left = asking.get(key)! - 1;
