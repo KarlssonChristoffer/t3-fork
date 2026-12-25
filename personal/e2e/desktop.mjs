@@ -8,7 +8,7 @@ const scenarios = {
     const times = { bundled: [], ours: [] };
     for (const custom of [false, true]) {
       t.newHome({ version: OLD, custom: custom ? t.FRONT : undefined });
-      if (custom) t.addBuild(OLD);
+      if (custom) t.addStamped(OLD);
       const name = custom ? "ours" : "bundled";
       for (const round of [1, 2, 3]) {
         const stop = t.watchScreen(`start-${name}-${round}`, { every: round === 1 });
@@ -82,8 +82,9 @@ const scenarios = {
   // 4a. The app updates, but the build for the new version comes late or not at all.
   async missing() {
     const app = await updateFrom({ builds: [OLD], name: "missing" });
-    const waiting = (page) => page.getByText("is not on this computer yet").waitFor({ timeout: 15_000 }).then(() => true, () => false);
+    const waiting = (page) => page.getByText(`Waiting for your build of ${NEW}`).waitFor({ timeout: 15_000 }).then(() => true, () => false);
     t.expect("no build for the new version: the window says so", await waiting(app.page));
+    await t.sleep(500);
     t.shot("missing-waiting");
     t.expect("no build for the new version: the setting is kept", t.savedFrontend() === t.FRONT, t.savedFrontend());
     t.addBuild(NEW);
@@ -105,7 +106,7 @@ const scenarios = {
 
   // 4b. The build for this version is damaged in the folder.
   async corrupt() {
-    const main = () => fs.readFileSync(`${t.FRONT}/builds/${OLD}.html`, "utf8").match(/src="\/?(assets\/[^"]+\.js)"/)[1];
+    const main = () => fs.readFileSync(`${t.FRONT}/builds/${OLD}.html`, "utf8").match(/<script[^>]+type="module"[^>]+src="\/?(assets\/[^"]+\.js)"/)[1];
     const damage = {
       "page cut short": () => fs.truncateSync(`${t.FRONT}/builds/${OLD}.html`, 500),
       "main script missing": () => fs.rmSync(`${t.FRONT}/${main()}`),
@@ -156,7 +157,6 @@ const scenarios = {
     fs.rmSync("/tmp/agent.log", { force: true });
     t.newHome({ version: OLD, custom: t.FRONT });
     t.addBuild(OLD);
-    t.build(NEW);
     const app = await t.start();
     await t.usable(app.page);
     await t.openThread(app.page);
@@ -182,24 +182,23 @@ const scenarios = {
     await t.quit(app);
   },
 
-  // 6. The guarded Update button of our own UI: OLD runs the build in /alt. Not part of the default run without it.
+  // 6. The guarded Update button of our own UI, with a watched pull request in the other thread all the time.
   async button() {
-    const feed = await t.serveUpdate(NEW);
+    await t.serveUpdate(NEW);
     fs.rmSync("/tmp/agent.log", { force: true });
-    t.newHome({ version: OLD, custom: t.FRONT });
-    t.addBuild(OLD, "/alt");
-    t.build(NEW);
+    t.newHome({ version: OLD, custom: t.FRONT, watching: true });
+    t.addBuild(OLD);
     const app = await t.start(t.LOCAL_FEED);
     const { page } = app;
-    const offer = page.locator('[data-sidebar="footer"]').getByRole("button", { name: /ready to download|restart and install/ });
-    const update = () => page.evaluate(() => window.desktopBridge.getUpdateState());
+    const offer = t.offerOf(page);
     await t.usable(page);
     await t.expectApp("button", page, { build: OLD, app: OLD });
-    t.expect("button: it is our own UI", await page.locator("[data-personal-build]").count());
-    await t.until("the updater to find the update", 60_000, async () => (await update()).status === "available");
+    await t.isOffered(page);
     await t.sleep(3000);
     t.shot("button-1-no-build");
     t.expect("button: hidden while the build is not in the folder", (await offer.count()) === 0);
+    const { marker } = await t.whoseUi(page);
+    t.expect("button: the marker says what it waits for", marker.includes(`${NEW} is out`), marker);
 
     t.addBuild(NEW);
     const added = Date.now();
@@ -212,57 +211,118 @@ const scenarios = {
     const refused = await refusal.waitFor({ timeout: 15_000 }).then(() => true, () => false);
     await t.sleep(300);
     t.shot("button-2-refused");
-    t.expect("button: refuses while an agent works, and says why", refused, refused ? (await refusal.innerText()).slice(0, 90) : "");
+    const why = refused ? await refusal.innerText() : "";
+    t.expect("button: refuses while an agent works, and names the thread", /“Release launch check” \([^)]*agent working/.test(why), why.slice(0, 90));
+    t.expect("button: does not name the watched pull request", refused && !/Second thread|pull request/.test(why));
     await t.sleep(5000);
-    t.expect("button: nothing was downloaded meanwhile", (await update()).status === "available", (await update()).status);
+    t.expect("button: nothing was downloaded meanwhile", (await t.updateState(page)).status === "available", (await t.updateState(page)).status);
     t.expect("button: the agent went on", !t.agentLog().includes(" done\n"));
     await t.until("the end of the turn", 100_000, () => t.agentLog().includes(" done\n"));
     await page.getByText("tick 90").first().waitFor({ timeout: 10_000 });
     t.expect("button: the turn finished whole", t.agentLog().match(/ tick \d+\n/g).length === 90);
     await t.sleep(2000);
+    t.expect("button: the pull request is still watched", t.watches() === 1);
+    t.shot("button-3-idle");
     await offer.click();
     const gone = await t.until("the app to restart", 45_000, () => !app.browser.isConnected()).then(() => true, () => false);
-    if (!gone) t.shot("button-3-idle-refused");
-    t.expect("button: updates with one click when idle", gone);
+    if (!gone) t.shot("button-4-idle-refused");
+    t.expect("button: updates with one click when only a pull request is watched", gone);
     if (!gone) return t.quit(app);
     const next = await t.connect();
     await t.usable(next.page);
     await t.expectApp("button, after the update", next.page, { build: NEW, app: NEW });
-    t.shot("button-4-after");
+    t.expect("button, after the update: the pull request is still watched", t.watches() === 1);
+    t.shot("button-5-after");
     await t.quit(next);
-    feed.close();
+  },
+
+  // 7. The app's own server is dead, which an update may be the cure for.
+  async dead() {
+    await t.serveUpdate(NEW);
+    t.newHome({ version: OLD, custom: t.FRONT });
+    for (const version of [OLD, NEW]) t.addBuild(version);
+    const app = await t.start(t.LOCAL_FEED);
+    const { page } = app;
+    await t.usable(page);
+    await t.expectApp("dead server", page, { build: OLD, app: OLD });
+    await t.offerOf(page).waitFor({ timeout: 60_000 });
+    const server = t.keepServerDead(app);
+    await t.sleep(3000);
+    t.shot("dead-1-offer");
+    const anyway = page.getByRole("button", { name: "Update anyway…" });
+    const refusedAfter = async () => {
+      const clicked = Date.now();
+      await t.offerOf(page).click();
+      await anyway.waitFor({ timeout: 45_000 });
+      return (Date.now() - clicked) / 1000;
+    };
+    const first = await refusedAfter();
+    await t.sleep(300);
+    t.shot("dead-2-refused");
+    t.expect("dead server: Update anyway comes only after the wait", first >= 14 && first < 30, `${first.toFixed(1)}s`);
+    t.expect("dead server: says it cannot see the server", await page.getByText(/This window cannot see .*Nothing was stopped/).count());
+    t.expect("dead server: nothing was downloaded", (await t.updateState(page)).status === "available", (await t.updateState(page)).status);
+    const dialog = page.getByRole("alertdialog");
+    await anyway.click();
+    await dialog.waitFor({ timeout: 5000 });
+    await t.sleep(500);
+    t.shot("dead-3-question");
+    t.expect("dead server: asks first", /Update without seeing/.test(await dialog.innerText()), (await dialog.innerText()).replaceAll("\n", " ").slice(0, 160));
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await t.sleep(3000);
+    t.expect("dead server: Cancel leaves everything as it was", app.browser.isConnected() && (await t.updateState(page)).status === "available");
+
+    await refusedAfter();
+    await anyway.last().click();
+    await dialog.getByRole("button", { name: "Confirm" }).click();
+    const gone = await t.until("the app to restart", 60_000, () => !app.browser.isConnected()).then(() => true, () => false);
+    server.stop();
+    t.note(`killed the server ${server.killed()} times`);
+    if (!gone) t.shot("dead-4-still-here");
+    t.expect("dead server: Confirm updates", gone);
+    if (!gone) return t.quit(app);
+    const next = await t.connect();
+    await t.usable(next.page);
+    await t.expectApp("dead server, after the update", next.page, { build: NEW, app: NEW });
+    t.expect("dead server, after the update: the setting is still there", t.savedFrontend() === t.FRONT);
+    t.shot("dead-5-after");
+    await t.quit(next);
   },
 };
 
 /** Starts OLD with a finished turn in its thread, lets it update itself to NEW, and returns the relaunched app. */
 async function updateFrom({ builds, name }) {
   const local = !process.env.REAL_FEED;
-  const feed = local ? await t.serveUpdate(NEW) : null;
+  if (local) await t.serveUpdate(NEW);
   fs.rmSync("/tmp/agent.log", { force: true });
   t.newHome({ version: OLD, custom: t.FRONT });
-  for (const version of builds) t.addBuild(version);
+  for (const version of builds) t.addStamped(version);
   const app = await t.start(local ? t.LOCAL_FEED : {});
   await t.usable(app.page);
   await t.expectApp("before the update", app.page, { build: OLD, app: OLD });
   await t.send(app.page, "before the update ticks=2");
   await app.page.getByText("tick 2").first().waitFor({ timeout: 40_000 });
-  t.shot(`${name}-1-before`);
-  await t.updateByHand(app.page, name);
+  await t.until("the end of the turn", 10_000, () => t.agentLog().includes(" done\n"));
+  await t.sleep(2000);
+  if (builds.includes(NEW)) {
+    await t.offerOf(app.page).waitFor({ timeout: 90_000 });
+    t.shot(`${name}-1-before`);
+    await t.offerOf(app.page).click();
+  } else await t.updateWithoutButton(app.page);
   const left = Date.now();
   const stop = t.watchScreen(`${name}-restart`, { every: true });
-  await t.until("the old app to go", 60_000, () => !app.browser.isConnected());
+  await t.until("the old app to go", 300_000, () => !app.browser.isConnected());
   const next = await t.connect();
   if (builds.includes(NEW)) await t.usable(next.page);
   await t.sleep(1000);
   const seen = stop();
   t.note(`back ${((Date.now() - 1000 - left) / 1000).toFixed(1)}s after the click, screen: ${t.timeline(seen)}`);
-  feed?.close();
   return next;
 }
 
 await t.startScreen();
 const wanted = process.argv.slice(2);
-for (const name of wanted.length ? wanted : Object.keys(scenarios).filter((name) => name !== "button" || fs.existsSync("/alt"))) {
+for (const name of wanted.length ? wanted : Object.keys(scenarios)) {
   const began = Date.now();
   console.log(`== ${name}`);
   try {
@@ -272,6 +332,7 @@ for (const name of wanted.length ? wanted : Object.keys(scenarios).filter((name)
     t.shot(`${name}-failed`);
     t.killApp();
   }
+  t.closeFeed();
   console.log(`== ${name} took ${((Date.now() - began) / 1000).toFixed(0)}s`);
 }
 const failed = t.results.filter(({ ok }) => !ok);
