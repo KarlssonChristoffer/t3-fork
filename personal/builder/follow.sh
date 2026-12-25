@@ -34,12 +34,16 @@ export GIT_COMMITTER_NAME=$GIT_AUTHOR_NAME GIT_COMMITTER_EMAIL=$GIT_AUTHOR_EMAIL
 say() { echo "follow: $*"; }
 g() { git -C "$repo" "$@"; }
 # What is kept between rounds, one line per file:
+#   newest    the highest nightly ever seen, and since when
 #   ready     version, commit of `mine` it was made from, commit that was built, when
 #   behind    since when something newer than `ready` has been waiting
+#   unreleased  since when the newest tag has had no release to test on
 #   failed    tag, commit of `mine`, how many times, when to try again, at which step
 #   conflict  tag, tries by Claude, then the files. There only while a conflict is unresolved
 #   tries     tag, how many times Claude has tried
 #   pc        version, hash of its list, how many minutes the PC has been online without it, when last looked
+by_number() { sort -t. -k4,4n -k5,5n; }    # upstream numbers its nightlies upwards, also across versions
+newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n' "$1" "$2" | by_number | tail -1)" = "$1" ]; }
 recall() { cat "$state/$1" 2>/dev/null || true; }
 note() { local f=$state/$1; shift; echo "$*" > "$f.new"; mv "$f.new" "$f"; }
 forget() { local name; for name in "$@"; do rm -f -- "${state:?}/${name:?}"; done; }
@@ -47,12 +51,14 @@ forget() { local name; for name in "$@"; do rm -f -- "${state:?}/${name:?}"; don
 # shellcheck disable=SC2329  # the trap in main calls it
 numbers() {
   [ -n "${FORK_METRICS:-}" ] || return 0
-  local since _ minutes
+  local since _ minutes seen
   read -r since < <(recall behind; echo 0) || true
   read -r _ _ minutes _ < <(recall pc; echo) || true
+  read -r _ seen < <(recall newest; echo) || true
   { echo "homelab_t3_fork_behind_since_timestamp_seconds ${since:-0}"
     echo "homelab_t3_fork_conflict $([ -e "$state/conflict" ] && echo 1 || echo 0)"
     echo "homelab_t3_fork_pc_waiting_minutes ${minutes:-0}"
+    echo "homelab_t3_fork_newest_nightly_seen_timestamp_seconds ${seen:-0}"
     echo "homelab_t3_fork_last_look_timestamp_seconds $(recall looked | grep . || echo 0)"
   } > "$FORK_METRICS.$$"
   chmod 644 "$FORK_METRICS.$$"; mv "$FORK_METRICS.$$" "$FORK_METRICS"
@@ -80,9 +86,9 @@ look_at_pc() {
   note pc "$version $list $minutes $now"
 }
 
-newest_nightly() { # upstream numbers its nightlies upwards, also across versions
+newest_nightly() {
   timeout 120 git ls-remote --refs --tags "$upstream" 'refs/tags/v*-nightly.*' |
-    sed -nE 's|^[0-9a-f]+\trefs/tags/(v[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}\.[0-9]+)$|\1|p' | sort -t. -k4,4n -k5,5n | tail -1
+    sed -nE 's|^[0-9a-f]+\trefs/tags/(v[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}\.[0-9]+)$|\1|p' | by_number | tail -1
 }
 
 push() { # push COMMIT: an ordinary push, so work that arrived on `mine` meanwhile is never overwritten
@@ -103,12 +109,13 @@ failed() { # failed STEP: waits 15 minutes, then 1, 4 and 12 hours
 merge() { # sets $merged, or returns 1
   merged=$mine
   ! g merge-base --is-ancestor "$tag" "$mine" || return 0
-  local rc=0 tree files tried_tag tries
+  local rc=0 tree files tried_tag tries paths
   g -c merge.conflictStyle=zdiff3 merge-tree --write-tree --no-messages -z "$mine" "$tag" > "$work/merge" || rc=$?
   [ "$rc" -le 1 ] || { failed merge; return 1; }
-  IFS= read -r -d '' tree < "$work/merge"
+  IFS= read -r -d '' tree < "$work/merge" || { failed merge; return 1; }
   if [ "$rc" = 1 ]; then
-    files=$(tail -z -n +2 "$work/merge" | cut -z -f2- | sort -zu | tr '\0' ' ')
+    mapfile -d '' -t paths < <(tail -z -n +2 "$work/merge" | cut -z -f2- | sort -zu)
+    printf -v files '%q ' "${paths[@]}"      # upstream chooses these names: quoted, so none can write a line of its own
     say "conflict in: $files"
     read -r tried_tag tries < <(recall tries; echo) || true
     [ "$tried_tag" = "$tag" ] || tries=0
@@ -123,35 +130,48 @@ merge() { # sets $merged, or returns 1
     resolved=1
   else forget conflict
   fi
-  merged=$(g commit-tree "$tree" -p "$mine" -p "$tag^{commit}" -m "Merge $tag")
+  merged=$(g commit-tree "$tree" -p "$mine" -p "$tag^{commit}" -m "Merge $tag") || { failed merge; return 1; }
   # These files run on this machine, outside the container. They come from `mine` only, never from upstream or Claude.
-  g diff --quiet "$mine" "$merged" -- personal || { say "the merge changes personal/"; failed personal; return 1; }
+  [ "$(g rev-parse "$mine:personal")" = "$(g rev-parse "$merged:personal")" ] || { say "the merge changes personal/"; failed personal; return 1; }
 }
 
-publish() {
+publish() { # returns 1 when the build did not get there
   local version=$1 new=$FORK_OUT/.new old
-  rm -rf -- "${FORK_OUT:?}/.new"; mv "$work/dist" "$new"
-  if [ -e "$FORK_OUT/$version" ]; then mv --exchange -T "$new" "$FORK_OUT/$version"; rm -rf -- "${FORK_OUT:?}/.new"
-  else mv -T "$new" "$FORK_OUT/$version"; fi
+  rm -rf -- "${FORK_OUT:?}/.new" && mv "$work/dist" "$new" || return 1
+  if [ -e "$FORK_OUT/$version" ]; then mv --exchange -T "$new" "$FORK_OUT/$version" || return 1; rm -rf -- "${FORK_OUT:?}/.new"
+  else mv -T "$new" "$FORK_OUT/$version" || return 1; fi
   while IFS= read -r old; do rm -rf -- "${FORK_OUT:?}/${old:?}"; done < <(
-    find "$FORK_OUT" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*-nightly.*' -printf '%f\n' | sort -t. -k4,4n -k5,5n | head -n "-$keep")
+    find "$FORK_OUT" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*-nightly.*' -printf '%f\n' | by_number | head -n "-$keep")
 }
 
 round() {
-  local version r_version r_source r_merged f_tag f_mine f_next free resolved=""
+  local version r_version r_source r_merged f_tag f_mine f_next free resolved="" seen done_tag withdrawn=""
   if ! tag=$(newest_nightly) || [ -z "$tag" ] ||
     ! timeout 1800 git -C "$repo" fetch -q --no-tags "$FORK_URL" +refs/heads/mine:refs/heads/mine; then
     say "GitHub can't be reached; next round tries again"; return 0
   fi
   mine=$(g rev-parse refs/heads/mine) version=${tag#v}
   note looked "$(date +%s)"
+  read -r seen _ < <(recall newest; echo) || true
+  if [ -z "$seen" ] || newer "$tag" "$seen"; then note newest "$tag $(date +%s)"; fi
   read -r r_version r_source r_merged _ < <(recall ready; echo) || true
-  if [ "$r_version" = "$version" ] && [ -d "$FORK_OUT/$version" ]; then
-    if [ "$mine" = "$r_merged" ]; then forget behind failed conflict; say "up to date: $version"; return 0; fi
-    if [ "$mine" = "$r_source" ]; then forget behind failed conflict; push "$r_merged"; return 0; fi
+  # Upstream can take a nightly back. What is in `mine` or built already is then newer than the tag, and stays.
+  done_tag=$({ g tag --merged "$mine" --list 'v*-nightly.*'; [ -z "$r_version" ] || echo "v$r_version"; } | by_number | tail -1)
+  if [ -n "$done_tag" ] && newer "$done_tag" "$tag"; then withdrawn=1; fi
+  if [ "$r_version" = "$version" ] || [ -n "$withdrawn" ] && [ -n "$r_version" ] && [ -d "$FORK_OUT/$r_version" ]; then
+    if [ "$mine" = "$r_merged" ]; then forget behind failed conflict unreleased; say "up to date: $r_version"; return 0; fi
+    if [ "$mine" = "$r_source" ]; then forget behind failed conflict unreleased; push "$r_merged"; return 0; fi
   fi
+  if [ -n "$withdrawn" ]; then
+    [ -e "$state/behind" ] || note behind "$(date +%s)"
+    say "${done_tag#v} is here already, and the newest that upstream still has is $version; waiting for a newer one"; return 0; fi
   # A tag comes some minutes before its release. Without the official server there is nothing to test on, and no app offers it yet.
-  curl -fsSIL -m 60 -o /dev/null "$releases/$tag/t3-$version-linux-x64.tar.gz" || { say "$tag has no finished release yet"; return 0; }
+  curl -fsSIL -m 60 -o /dev/null "$releases/$tag/t3-$version-linux-x64.tar.gz" || {
+    [ -e "$state/unreleased" ] || note unreleased "$(date +%s)"
+    # Hours later it isn't a matter of waiting: the file may have another name now. Counted from when the waiting began.
+    [ -e "$state/behind" ] || [ $(($(date +%s) - $(recall unreleased))) -lt 10800 ] || note behind "$(recall unreleased)"
+    say "$tag has no finished release yet"; return 0; }
+  forget unreleased
   [ -e "$state/behind" ] || note behind "$(date +%s)"
   read -r f_tag f_mine _ f_next _ < <(recall failed; echo) || true
   if [ "$f_tag $f_mine" = "$tag $mine" ] && [ "$(date +%s)" -lt "$f_next" ]; then
@@ -168,23 +188,27 @@ round() {
     [ -z "$resolved" ] || [ "$(recall tries)" != "$tag $claude_tries" ] || note conflict "$tag $claude_tries (Claude's answer did not pass: $(recall ../work/step))"
     failed "$(cat "$work/step" 2>/dev/null || echo start)"; return 0
   fi
-  node "$frontend" seal "$work/dist" "$version"
-  publish "$version"
+  chmod -R u=rwX,go=rX "$work/dist"
+  node "$frontend" seal "$work/dist" "$version" || { failed seal; return 0; }
+  publish "$version" || { failed publish; return 0; }
   note ready "$version $mine $merged $(date +%s)"
   forget behind failed conflict
   say "READY: $version from ${merged:0:10}"
   push "$merged"
+  # Git's own tidying is off (main): it would run in the background and be killed with the round. Does nothing until there is enough to tidy.
+  timeout -k 20 900 git -C "$repo" -c gc.auto=2000 -c gc.autoDetach=false gc --auto -q || say "git's tidying didn't finish; after the next build again"
 }
 
 status() {
-  local f; for f in ready behind failed conflict tries pc looked; do printf '%-9s %s\n' "$f" "$(recall "$f" | sed 's/^$/-/')"; done
+  local f; for f in newest ready behind unreleased failed conflict tries pc looked; do printf '%-10s %s\n' "$f" "$(recall "$f" | sed 's/^$/-/')"; done
   ls -1 "$FORK_OUT" 2>/dev/null || true
 }
 
-scratch() { rm -rf -- "${FORK_DATA:?}/work"; }
+# A build can hold folders that even their owner may not change.
+scratch() { [ ! -d "${FORK_DATA:?}/work" ] || chmod -R u+rwX "$FORK_DATA/work"; rm -rf -- "${FORK_DATA:?}/work"; }
 
 # shellcheck disable=SC2329
-leave() { "$pipeline" clean || true; scratch; numbers; }
+leave() { numbers || true; "$pipeline" clean || true; scratch; }
 
 main() {
   case ${1:-round} in round) ;; status) status; return ;; *) sed -n '2,5p' "$0"; return 2 ;; esac
@@ -196,6 +220,11 @@ main() {
   scratch; mkdir -p "$work"
   "$pipeline" clean                       # what a round that was killed left behind
   git init -q --bare "$repo"              # changes nothing when it is there
+  g config gc.auto 0; g config maintenance.auto false
+  # Goes before every .gitattributes in the tree, which upstream can change: files come out as they are, and all of them,
+  # and a merge is an ordinary one.
+  mkdir -p "$repo/info"
+  echo '* -export-ignore -export-subst -text !eol !working-tree-encoding -ident -filter !merge !diff !conflict-marker-size' > "$repo/info/attributes"
   round
   look_at_pc
 }

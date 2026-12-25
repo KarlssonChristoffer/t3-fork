@@ -6,6 +6,8 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd); repo=$1 mine=$2 tag=$3 work=$5
 no() { echo "conflict not settled: $*" >&2; exit 1; }
+# shellcheck disable=SC2016  # these are the characters themselves
+plain='^[]A-Za-z0-9._/@+$()[-]+$'
 g() { git -C "$repo" "$@"; }
 mapfile -d '' -t entries < "$4"
 tree=${entries[0]}
@@ -20,6 +22,8 @@ done
 mkdir "$work" "$work/conflict" "$work/mine" "$work/upstream"
 base=$(g merge-base "$mine" "$tag"); paths=() names=() list=""
 for path in "${!stages[@]}"; do
+  # Upstream chooses the names, and they go into the prompt and the log.
+  [[ $path =~ $plain ]] || no "the name ${path@Q} has unusual characters"
   case $path in
     personal/*) no "$path runs outside the container" ;;
     *.test.* | *.spec.* | *pnpm-lock.yaml) no "$path is for a person: a test or the list of packages" ;;
@@ -50,7 +54,7 @@ rc=0
 read -ra claude <<< "$FORK_CLAUDE"
 ( cd "$work" && CLAUDE_BIN=$here/claude-box.sh timeout -k 20 900 "${claude[@]}" -p --model opus --restricted --strict-mcp-config --disable-slash-commands \
     --no-session-persistence --permission-mode dontAsk --tools "Read,Edit" --allowedTools "Read,Edit" ) <<< "$prompt" 9>&- > "$work/said" 2>&1 || rc=$?
-tail -c 1500 "$work/said" >&2
+tail -c 1500 "$work/said" | tr -cd '[:print:]\n' >&2
 [ "$rc" = 0 ] || no "Claude ended with $rc"
 
 export GIT_INDEX_FILE=$work/index
@@ -58,13 +62,15 @@ g read-tree "$tree"
 for i in "${!paths[@]}"; do
   file=$work/conflict/${names[$i]}
   [ -f "$file" ] && [ ! -L "$file" ] && [ -s "$file" ] || no "${paths[$i]} is gone"
-  ! grep -qE '^(<{7}|\|{7}|>{7})( |$)|^={7}$' "$file" || no "markers left in ${paths[$i]}"
+  marks=0; grep -qE '^(<{7}|\|{7}|>{7})( |$)|^={7}$' "$file" || marks=$?
+  [ "$marks" = 1 ] || no "markers left in ${paths[$i]}"       # 1: looked, and found none
   read -r mode _ <<< "${modes[${paths[$i]}]}"
   blob=$(g hash-object -w --no-filters "$file")
   printf '%s %s\t%s\0' "$mode" "$blob" "${paths[$i]}" | g update-index -z --index-info
 done
 new=$(g write-tree)
+g diff-tree -r -z --name-only --no-renames "$tree" "$new" > "$work/changed"
 while IFS= read -r -d '' path; do
   [ -n "${stages[$path]:-}" ] || no "$path changed without being in conflict"
-done < <(g diff-tree -r -z --name-only --no-renames "$tree" "$new")
+done < "$work/changed"
 echo "$new"

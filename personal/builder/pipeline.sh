@@ -5,33 +5,44 @@
 #   pipeline.sh clean                   removes its own containers and volume, and nobody else's
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-box=${FORK_BOX:-t3-fork-nightly}
+. "$here/box.sh"
 selector=${FORK_SELECTOR-[data-personal-build]}       # something only the fork puts on the page
 releases=${FORK_RELEASES:-https://github.com/pingdotgg/t3code/releases/download}
 api=${FORK_API:-https://api.github.com/repos/pingdotgg/t3code/releases/tags}
 
-clean() {
+stop() {
   local ids; ids=$(docker ps -aq --filter "label=t3-fork-box=$box")
   [ -z "$ids" ] || xargs docker rm -f <<< "$ids" > /dev/null
+}
+clean() {
+  stop
   [ -z "$(docker volume ls -q --filter "name=^$box\$")" ] || docker volume rm "$box" > /dev/null
 }
 run() { # run NAME NETWORK SECONDS [docker args...] IMAGE CMD...
   local name=$box-$1 net=$2 limit=$3; shift 3
-  timeout -k 20 "$limit" docker run --rm --init --name "$name" --label "t3-fork-box=$box" --network "$net" \
-    --memory 6g --memory-swap 6g --cpus 4 --cpu-shares 64 --pids-limit 1000 --ulimit fsize=2147483648 \
-    --cap-drop ALL --security-opt no-new-privileges --oom-score-adj 500 --shm-size 512m --log-driver none -v "$box:/work" "$@"
+  timeout -k 20 "$limit" docker run --rm --name "$name" --network "$net" "${limits[@]}" -v "$box:/work" "$@"
 }
 step() { echo "$1" > "$work/step"; echo "== $(date +%T) $1"; }
 
 [ "${1:-}" != clean ] || { clean; exit; }
 repo=$1 commit=$2 tag=$3 work=$4 version=${3#v}
 
+# A container has no limit of its own on the disk, so whatever runs is stopped when Docker's disk gets too full.
+docker_disk=$(docker info -f '{{.DockerRootDir}}')
+free_gb() { df --output=avail -BG "$docker_disk" | tail -1 | tr -dc 0-9; }
+guard_disk() {
+  while sleep "${FORK_DISK_LOOK:-5}" && kill -0 $$ 2> /dev/null; do
+    [ "$(free_gb)" -ge "${FORK_DISK_FLOOR_GB:-10}" ] || { echo "Docker's disk is nearly full: stopping the build"; stop || true; }
+  done
+}
+free=$(free_gb); [ "$free" -ge 15 ] || { echo "only $free GB free where Docker keeps its data"; echo disk > "$work/step"; exit 1; }
+guard_disk >&2 & guard=$!
+trap 'kill "$guard" 2> /dev/null || true' EXIT
+
 step image
 image=$(FORK_BOX=$box PINS=$work/../pins.txt "$here/image.sh" "$repo" "$commit")
 
 step install
-free=$(df --output=avail -BG "$(docker info -f '{{.DockerRootDir}}')" | tail -1 | tr -dc 0-9)
-[ "$free" -ge 15 ] || { echo "only $free GB free where Docker keeps its data"; exit 1; }
 git -C "$repo" archive "$commit" -- . ':(exclude).repos' | run unpack none 300 -i "$image" /opt/fork/unpack.sh
 run install bridge 900 "$image" /opt/fork/measure.sh /opt/fork/install.sh
 
@@ -42,10 +53,11 @@ mkdir "$work/dist"
 run export none 300 "$image" tar -c -C /work/src/apps/web/dist . | head -c 300M |
   { tar -x --no-same-owner --no-same-permissions -C "$work/dist"; cat > /dev/null; }     # tar stops at the end mark; the rest must be read too
 odd=$(find "$work/dist" ! -type f ! -type d | head -3)
-[ -z "$odd" ] || { echo "the build holds something that is not a plain file: $odd"; exit 1; }
+[ -z "$odd" ] || { echo "the build holds something that is not a plain file: ${odd@Q}"; exit 1; }
 
 step check
-mapfile -t changed < <(git -C "$repo" diff --name-only --diff-filter=d "$tag" "$commit" -- '*.ts' '*.tsx' ':(exclude)personal')
+git -C "$repo" diff -z --name-only --diff-filter=d "$tag" "$commit" -- '*.ts' '*.tsx' ':(exclude)personal' > "$work/changed"
+mapfile -d '' -t changed < "$work/changed"
 [ ${#changed[@]} = 0 ] || run check none 900 "$image" /opt/fork/measure.sh /opt/fork/check.sh "${changed[@]}"
 
 step unit
