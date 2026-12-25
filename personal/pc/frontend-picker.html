@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="color-scheme" content="light dark" />
+    <title>T3 Code</title>
+    <style>
+      body { min-height: 100vh; margin: 0; display: grid; place-items: center; font: 14px/1.5 system-ui, sans-serif; }
+      main { max-width: 480px; padding: 24px; }
+      h1 { font-size: 18px; margin: 0; }
+      button { font: inherit; padding: 6px 12px; }
+    </style>
+    <script>
+      // Opens the build made for exactly this app version, at the address the app asked for.
+      const bridge = window.desktopBridge;
+      const own = new URLSearchParams(location.search).get("at");
+      // A build that has just been removed brings its own address here; keep the one inside it.
+      const at =
+        location.pathname.startsWith("/builds/") && own
+          ? own
+          : location.pathname + location.search + location.hash;
+
+      async function open() {
+        const version =
+          /\/(\d+\.\d+\.\d+\S*) Chrome\//.exec(navigator.userAgent)?.[1] ??
+          (await bridge?.getUpdateState?.().catch(() => null))?.currentVersion;
+        // Asked for first: the app answers a missing page with this one, which would go round for ever.
+        const page = await fetch(`/builds/${version}.html`, { cache: "no-store" })
+          .then((answer) => (answer.ok ? answer.text() : ""))
+          .catch(() => "");
+        if (page.endsWith(`<!-- t3-build ${version} -->\n`)) {
+          location.replace(`/builds/${version}.html?at=${encodeURIComponent(at)}`);
+          return;
+        }
+        document.getElementById("version").textContent = version ?? "this version";
+        document.querySelector("main").hidden = false;
+        setTimeout(open, 5000);
+      }
+      addEventListener("load", () => {
+        const restore = document.querySelector("button");
+        restore.hidden = !bridge?.restoreBundledFrontend;
+        restore.addEventListener("click", () => bridge.restoreBundledFrontend());
+        void open();
+      });
+    </script>
+  </head>
+  <body>
+    <main hidden>
+      <h1>Your build for <span id="version"></span> is not on this computer yet</h1>
+      <p>Agents keep working. This page opens your build by itself as soon as it arrives.</p>
+      <button type="button">Use the bundled frontend instead</button>
+      <p>
+        That also makes the app forget this folder. To come back, choose View, Use Custom Frontend and pick
+        the folder again.
+      </p>
+    </main>
+  </body>
+</html>
