@@ -145,6 +145,7 @@ import { confirmAndInstallLocalUpdate, downloadLocalUpdate } from "../sidebar/Si
 import { useUpdateEverythingRun } from "../sidebar/updateEverythingRun";
 import { awaitsTrackSwitch, channelSwitchLabel } from "../sidebar/updateEverything.logic";
 import { isHostedByThisApp } from "../sidebar/useUpdateEverything";
+import { useOfferedUpdate } from "../../personal/sidebarUpdate";
 
 const RESPONSE_STREAMING_MODE_LABELS: Record<ResponseStreamingMode, string> = {
   turn: msg("Wait for the full response"),
@@ -185,7 +186,7 @@ function AboutVersionSection() {
   const setting = useSearchableSetting();
   const gt = useGT();
   const messages = useMessages();
-  const updateState = useDesktopUpdateState();
+  const updateState = useOfferedUpdate(useDesktopUpdateState());
   const [switchChannel, setSwitchChannel] = useState<DesktopUpdateChannel | null>(null);
   const [isUpdateActionPending, setIsUpdateActionPending] = useState(false);
   const { environments } = useEnvironments();

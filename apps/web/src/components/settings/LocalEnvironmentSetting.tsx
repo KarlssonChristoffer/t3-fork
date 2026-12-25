@@ -4,7 +4,7 @@ import { useMessages, T, useGT } from "gt-react";
 import { useState } from "react";
 
 import { isLocalEnvironmentDisabled } from "../../localEnvironment";
-import { requireNoWorkInApp } from "../../personal/work";
+import { requireNoWorkInApp } from "../../personal/restartGuard";
 import {
   AlertDialog,
   AlertDialogClose,

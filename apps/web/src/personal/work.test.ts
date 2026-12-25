@@ -1,4 +1,5 @@
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { describe, expect, it } from "vite-plus/test";
 
 import { scheduledTaskHasWork, threadsWithWork, threadWork } from "./work";
@@ -24,6 +25,27 @@ describe("threadWork", () => {
     "lets a restart through when the last run is %s",
     (status) => expect(threadWork({ ...idle, status })).toBeNull(),
   );
+
+  it("lets a restart through while a pull request is watched, which the server resumes", () => {
+    const pendingBackgroundTasks = derivePendingBackgroundWork({
+      latestRun: null,
+      providerThreads: [],
+      turnItems: [],
+      pullRequests: [
+        {
+          host: "github.com",
+          repository: "a/b",
+          number: 7,
+          url: "https://github.com/a/b/pull/7",
+          source: "agent",
+          watch: { startedAt: "2026-01-01T00:00:00.000Z" },
+          snapshot: { state: "open" },
+        } as never,
+      ],
+    });
+    expect(pendingBackgroundTasks).toHaveLength(1);
+    expect(threadWork({ ...idle, pendingBackgroundTasks })).toBeNull();
+  });
 
   it.each([
     ["a queued turn", { status: "queued" }, "queued message"],

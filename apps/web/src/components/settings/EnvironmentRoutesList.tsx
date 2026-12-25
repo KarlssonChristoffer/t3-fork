@@ -46,6 +46,7 @@ import { cn } from "~/lib/utils";
 import type { EnvironmentPresentation } from "~/state/environments";
 import { usePreparedConnection } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
+import { mayCloseSsh } from "../../personal/restartGuard";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { stackedThreadToast, toastManager } from "../ui/toast";
@@ -115,6 +116,7 @@ ${{ address }}`,
       { variant: "destructive" },
     );
     if (confirmed !== true) return;
+    if (!(await mayCloseSsh(environment.environmentId, connectionRouteId(route.target)))) return;
     await removeRoute({
       environmentId: environment.environmentId,
       routeId: connectionRouteId(route.target),

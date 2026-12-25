@@ -218,6 +218,10 @@ function mountUpdateButton(
   note: HTMLParagraphElement,
   announce: (text: string) => void,
 ) {
+  // From our own folder a version needs our own UI, and this page cannot ask whether that is there.
+  if (Array.from(document.childNodes).some((node) => node.nodeValue?.startsWith(" t3-build "))) {
+    return;
+  }
   let action: ReturnType<typeof updateActionFor> = null;
   const render = (state: DesktopUpdateState) => {
     action = updateActionFor(state);

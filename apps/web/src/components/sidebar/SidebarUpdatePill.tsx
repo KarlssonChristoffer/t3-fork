@@ -18,7 +18,7 @@ import { ensureLocalApi } from "../../localApi";
 import { useDesktopUpdateState } from "../../state/desktopUpdate";
 import { usePrimaryManagedPolicy } from "../../state/managedPolicy";
 import { DownloadHint, thisAppOnly, useOfferedUpdate } from "../../personal/sidebarUpdate";
-import { mayInstall } from "../../personal/work";
+import { mayDownload, mayInstall } from "../../personal/restartGuard";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
   canCheckForUpdate,
@@ -155,8 +155,11 @@ function SidebarUpdateArchitectureWarningContent() {
   );
 }
 
-const toastUpdateError: ReportLocalUpdateError = (title, description) => {
-  toastManager.add(stackedThreadToast({ type: "error", title, description }));
+const toastUpdateError: Parameters<typeof mayInstall>[1] = (title, description, action) => {
+  const actionProps = action?.({ downloadLocalUpdate, installLocalUpdate });
+  toastManager.add(
+    stackedThreadToast({ type: "error", title, description, ...(actionProps && { actionProps }) }),
+  );
 };
 
 export async function downloadLocalUpdate(
@@ -167,6 +170,7 @@ export async function downloadLocalUpdate(
   }: { readonly notifyDownloaded: boolean; readonly reportError?: ReportLocalUpdateError },
 ): Promise<string | null> {
   try {
+    if (!(await mayDownload(bridge, reportError))) return null;
     const result = await bridge.downloadUpdate();
     if (result.completed && notifyDownloaded) {
       showDesktopUpdateDownloadedToast(bridge, result.state, await getMessages());
@@ -189,8 +193,9 @@ export async function installLocalUpdate(
   bridge: DesktopBridge,
   expectedVersion: string,
   reportError: ReportLocalUpdateError = toastUpdateError,
+  accepted?: ReadonlySet<string>,
 ): Promise<boolean> {
-  if (!(await mayInstall(expectedVersion, reportError))) return false;
+  if (!(await mayInstall(expectedVersion, reportError, accepted))) return false;
   try {
     const result = await installDesktopUpdate(bridge, expectedVersion);
     if (result.completed && result.accepted) return true;

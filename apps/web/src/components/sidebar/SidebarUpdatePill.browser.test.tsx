@@ -54,7 +54,7 @@ vi.mock(import("../../personal/sidebarUpdate"), async (original) => ({
   ...(await original()),
   thisAppOnly: (everything) => everything,
 }));
-vi.mock(import("../../personal/work"), async (original) => ({
+vi.mock(import("../../personal/restartGuard"), async (original) => ({
   ...(await original()),
   mayInstall: async () => true,
 }));

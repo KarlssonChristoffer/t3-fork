@@ -37,7 +37,7 @@ import * as Cause from "effect/Cause";
 
 import { isPinnedSectionBoundary } from "../../hooks/useEnvironmentPin";
 import { isLocalEnvironmentDisabled } from "../../localEnvironment";
-import { requireNoWorkInApp } from "../../personal/work";
+import { mayCloseSsh, requireNoWorkInApp } from "../../personal/restartGuard";
 import {
   applyWslEnableSelection,
   isServerNetworkAccessible,
@@ -645,6 +645,7 @@ function ConnectionsSettingsContent({
 
   const handleSetSavedBackendEnabled = async (environmentId: EnvironmentId, enabled: boolean) => {
     setSavedBackendError(null);
+    if (!enabled && !(await mayCloseSsh(environmentId))) return;
     const result = await setEnvironmentEnabled({ environmentId, enabled });
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
@@ -667,6 +668,7 @@ function ConnectionsSettingsContent({
 
   const removeSavedBackend = async (environment: EnvironmentPresentation) => {
     const environmentId = environment.environmentId;
+    if (!(await mayCloseSsh(environmentId))) return;
     setRemovingSavedEnvironmentId(environmentId);
     setSavedBackendError(null);
     const result = await removeEnvironment(environmentId);

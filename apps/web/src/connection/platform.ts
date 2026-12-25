@@ -55,6 +55,7 @@ import {
 import { clearComposerDraftsEnvironment } from "../composerDraftStore";
 import { isHostedStaticApp } from "../hostedPairing";
 import { isLocalEnvironmentDisabled } from "../localEnvironment";
+import { noteSshServer } from "../personal/sshServers";
 import { randomUUID } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import {
@@ -244,10 +245,12 @@ const ensureDesktopSshEnvironment = (
         return pending.promise;
       }
       const setup = {
-        promise: bridge.ensureSshEnvironment(target, {
-          issuePairingToken: true,
-          ...(claimTunnel ? { claimTunnel } : {}),
-        }),
+        promise: noteSshServer(target, true, () =>
+          bridge.ensureSshEnvironment(target, {
+            issuePairingToken: true,
+            ...(claimTunnel ? { claimTunnel } : {}),
+          }),
+        ),
         signal,
       };
       pendingSshSetups.set(key, setup);
@@ -366,7 +369,10 @@ export const prepareDesktopSshEnvironment = Effect.fn("web.connectionPlatform.ss
     const bearerToken = input.bearerToken;
     if (bearerToken !== undefined) {
       const bootstrap = yield* Effect.tryPromise({
-        try: () => bridge.ensureSshEnvironment(input.target, { issuePairingToken: false }),
+        try: () =>
+          noteSshServer(input.target, false, () =>
+            bridge.ensureSshEnvironment(input.target, { issuePairingToken: false }),
+          ),
         catch: sshPreparationError,
       });
       // Check identity before sending saved credentials or pairing.

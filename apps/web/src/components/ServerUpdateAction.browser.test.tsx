@@ -18,6 +18,7 @@ const testState = vi.hoisted(() => ({
   sessionAtom: null as unknown,
   serverVersions: new Map<string, string>(),
   restartDenial: vi.fn(async (): Promise<string | undefined> => undefined),
+  prepare: vi.fn(async (): Promise<string | undefined> => undefined),
 }));
 
 vi.mock(import("~/hooks/useCopyToClipboard"), async (original) => ({
@@ -50,9 +51,10 @@ vi.mock(import("~/state/entities"), async (original) => ({
       ]),
     )) as never,
 }));
-vi.mock(import("~/personal/work"), async (original) => ({
+vi.mock(import("~/personal/restartGuard"), async (original) => ({
   ...(await original()),
   serverRestartDenial: testState.restartDenial,
+  prepareServerUpdate: testState.prepare,
 }));
 vi.mock(import("~/state/use-atom-command"), async (original) => ({
   ...(await original()),

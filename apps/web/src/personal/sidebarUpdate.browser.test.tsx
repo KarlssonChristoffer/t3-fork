@@ -5,8 +5,9 @@ import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 import { render, stubGlobal } from "../../test/render";
 import { APP_VERSION } from "../branding";
+import { AboutSettingsPanel } from "../components/settings/SettingsPanels";
 import { SidebarChromeFooter } from "../components/sidebar/SidebarChrome";
-import { SidebarUpdatePill } from "../components/sidebar/SidebarUpdatePill";
+import { downloadLocalUpdate, SidebarUpdatePill } from "../components/sidebar/SidebarUpdatePill";
 import { SidebarProvider } from "../components/ui/sidebar";
 import { showBootError } from "../lib/bootError";
 
@@ -23,6 +24,12 @@ vi.mock("../components/sidebar/useUpdateEverything", () => ({
     machines: [],
     restarts: [],
   }),
+}));
+
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the app reads this once, before a test can add a desktop
+vi.mock(import("../env"), async (original) => ({
+  ...(await original()),
+  isElectron: true as never,
 }));
 
 const available: DesktopUpdateState = {
@@ -64,6 +71,7 @@ const bridge = (localEnvironment: boolean) => ({
     return () => listeners.delete(listener);
   },
   getUpdateState: async () => current,
+  getClientPlatform: () => "win32",
   getLocalEnvironmentEnabled: () => localEnvironment,
   getLocalEnvironmentBootstraps: () => (localEnvironment ? [{ id: "primary" }] : []),
 });
@@ -100,6 +108,8 @@ it("downloads and installs this app with one click, and leaves servers and provi
 it("neither downloads nor installs while the app's own server is out of view", async () => {
   const desktop = bridge(true);
   push(available);
+  let now = 0;
+  using _hurry = vi.spyOn(Date, "now").mockImplementation(() => (now += 5_000));
   using _bridge = stubGlobal("desktopBridge", desktop);
   await using screen = await render(<SidebarUpdatePill />);
   const button = screen.getByRole("button");
@@ -120,28 +130,44 @@ it("offers an update from our folder only once its build is there", async () => 
   push(available);
   using _bridge = stubGlobal("desktopBridge", bridge(false));
   using own = ownFolder(() => folder);
-  await using screen = await render(<SidebarUpdatePill />);
+  await using screen = await render(
+    <SidebarProvider>
+      <SidebarChromeFooter isElectron />
+      <AboutSettingsPanel />
+    </SidebarProvider>,
+  );
+  const mark = screen.container.querySelector("[data-personal-build]");
+  const inAbout = page.getByRole("button", { name: "Download", exact: true });
   await vi.waitFor(() =>
     expect(own.fetched).toHaveBeenCalledWith(`/builds/${VERSION}.html`, expect.anything()),
   );
-  await expect.element(screen.getByRole("button")).not.toBeInTheDocument();
+  const inSidebar = page.getByRole("button", { name: `Update ${VERSION} ready to download` });
+  await expect.element(inSidebar).not.toBeInTheDocument();
+  await expect.element(inAbout).not.toBeInTheDocument();
+  expect(mark?.getAttribute("title")).toContain(`${VERSION} is out, but your own build`);
+  expect(await downloadLocalUpdate(window.desktopBridge!, { notifyDownloaded: false })).toBeNull();
+  expect(window.desktopBridge!.downloadUpdate).not.toHaveBeenCalled();
 
   folder = `<!doctype html>\n<!-- t3-build ${VERSION} -->\n`;
   push({ ...available, checkedAt: "2026-01-01T00:00:00.000Z" });
-  await expect
-    .element(screen.getByRole("button", { name: `Update ${VERSION} ready to download` }))
-    .toBeVisible();
+  await expect.element(inSidebar).toBeVisible();
+  await expect.element(inAbout).toBeVisible();
+  expect(mark?.getAttribute("title")).not.toContain(VERSION);
 });
 
 it("marks the build as unofficial and names its version", async () => {
   await using screen = await render(
     <SidebarProvider>
-      <SidebarChromeFooter isElectron={false} />
+      <div style={{ width: 60 }}>
+        <SidebarChromeFooter isElectron={false} />
+      </div>
     </SidebarProvider>,
   );
   const mark = screen.container.querySelector("[data-personal-build]");
   expect(mark?.getAttribute("title")).toContain(APP_VERSION);
   expect(mark?.textContent).toBe("Unofficial build");
+  // Cut off inside a sidebar that is too narrow for it.
+  expect(mark!.scrollWidth).toBeGreaterThan(mark!.clientWidth);
 });
 
 it("does not restart the app from the boot error page", async () => {
@@ -161,4 +187,16 @@ it("does not restart the app from the boot error page", async () => {
     .element(page.getByText(/cannot see whether agents are working/).first())
     .toBeVisible();
   expect(desktop.installUpdate).not.toHaveBeenCalled();
+});
+
+it("offers no update on the boot error page in our own folder", async () => {
+  const desktop = { ...bridge(true), cliCommand: { getState: async () => ({}) } };
+  push(available);
+  using _bridge = stubGlobal("desktopBridge", desktop);
+  using _own = ownFolder(() => "<!doctype html>");
+  using _console = vi.spyOn(console, "error").mockImplementation(() => {});
+  await using screen = await render(<div id="boot-shell" />);
+  showBootError(new Error("broken"));
+  await expect.element(page.getByRole("button", { name: "Reload" })).toBeVisible();
+  expect(screen.container.ownerDocument.getElementById("boot-error-update")!.hidden).toBe(true);
 });

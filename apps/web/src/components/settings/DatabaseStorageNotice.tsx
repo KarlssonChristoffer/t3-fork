@@ -12,7 +12,7 @@ import { useState } from "react";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { formatFixed } from "../../lib/formatBytes";
-import { serverRestartDenial } from "../../personal/work";
+import { serverRestartDenial } from "../../personal/restartGuard";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {

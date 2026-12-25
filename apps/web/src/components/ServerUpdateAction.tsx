@@ -36,7 +36,7 @@ import { serverEnvironment, updateOutdatedServer } from "~/state/server";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useServerConfigs } from "~/state/entities";
-import { serverRestartDenial } from "~/personal/work";
+import { prepareServerUpdate, serverRestartDenial } from "~/personal/restartGuard";
 import { useManagedPolicy } from "~/state/managedPolicy";
 import { environmentPresentations } from "~/state/presentation";
 import { ManagedControl } from "./ManagedPolicy";
@@ -184,6 +184,16 @@ export function useServerUpdate() {
     )
       return { status: "skipped" };
     pendingUpdateEnvironmentIds.add(environmentId);
+    const lateDenial = await prepareServerUpdate(target, quiet);
+    if (lateDenial !== undefined) {
+      pendingUpdateEnvironmentIds.delete(environmentId);
+      if (!quiet) {
+        toastManager.add(
+          serverUpdateErrorToast(m(msg`${{ serverLabel }} not updated`), lateDenial),
+        );
+      }
+      return { status: "failed", message: lateDenial };
+    }
     const result = await updateServer({
       environmentId,
       input: {
