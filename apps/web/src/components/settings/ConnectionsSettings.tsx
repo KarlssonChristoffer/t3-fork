@@ -37,6 +37,7 @@ import * as Cause from "effect/Cause";
 
 import { isPinnedSectionBoundary } from "../../hooks/useEnvironmentPin";
 import { isLocalEnvironmentDisabled } from "../../localEnvironment";
+import { requireNoWorkInApp } from "../../personal/work";
 import {
   applyWslEnableSelection,
   isServerNetworkAccessible,
@@ -529,6 +530,7 @@ function ConnectionsSettingsContent({
     setIsUpdatingDesktopServerExposure(true);
     setDesktopServerExposureMutationError(null);
     try {
+      await requireNoWorkInApp();
       await desktopBridge.setServerExposureMode(checked ? "network-accessible" : "local-only");
       refreshDesktopNetworkAccessState();
       setPendingDesktopServerExposureMode(null);
@@ -568,6 +570,7 @@ function ConnectionsSettingsContent({
     setIsUpdatingTailscaleServe(true);
     setDesktopServerExposureMutationError(null);
     const settled = await settlePromise(async () => {
+      await requireNoWorkInApp();
       await desktopBridge.setTailscaleServeEnabled({
         enabled: true,
         port: parsedTailscaleServePort,
@@ -610,6 +613,7 @@ function ConnectionsSettingsContent({
     setIsUpdatingTailscaleServe(true);
     setDesktopServerExposureMutationError(null);
     const settled = await settlePromise(async () => {
+      await requireNoWorkInApp();
       await desktopBridge.setTailscaleServeEnabled({
         enabled: false,
         port: desktopServerExposureState?.tailscaleServePort ?? DEFAULT_TAILSCALE_SERVE_PORT,
@@ -762,7 +766,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
       return;
     setIsUpdatingWslBackend(true);
     setDesktopWslMutationError(null);
-    const settled = await settlePromise(apply);
+    const settled = await settlePromise(() => requireNoWorkInApp().then(apply));
     if (settled._tag === "Success") {
       setDesktopWslState(settled.value);
     } else {

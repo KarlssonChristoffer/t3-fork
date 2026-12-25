@@ -17,6 +17,8 @@ import { cn } from "../../lib/utils";
 import { ensureLocalApi } from "../../localApi";
 import { useDesktopUpdateState } from "../../state/desktopUpdate";
 import { usePrimaryManagedPolicy } from "../../state/managedPolicy";
+import { DownloadHint, thisAppOnly, useOfferedUpdate } from "../../personal/sidebarUpdate";
+import { mayInstall } from "../../personal/work";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
   canCheckForUpdate,
@@ -188,6 +190,7 @@ export async function installLocalUpdate(
   expectedVersion: string,
   reportError: ReportLocalUpdateError = toastUpdateError,
 ): Promise<boolean> {
+  if (!(await mayInstall(expectedVersion, reportError))) return false;
   try {
     const result = await installDesktopUpdate(bridge, expectedVersion);
     if (result.completed && result.accepted) return true;
@@ -213,7 +216,7 @@ export async function confirmAndInstallLocalUpdate(
   state: DesktopUpdateState,
 ) {
   const version = state.downloadedVersion;
-  if (!version) return;
+  if (!version || !(await mayInstall(version, toastUpdateError))) return;
   const m = await getMessages();
   try {
     const confirmed = await requestConfirmDialog(
@@ -290,7 +293,7 @@ export function SidebarUpdatePill() {
 }
 
 function SidebarUpdateControl() {
-  const state = useDesktopUpdateState();
+  const state = useOfferedUpdate(useDesktopUpdateState());
   const gt = useGT();
   const messages = useMessages();
   // The desktop updates this machine, whose policy the primary environment reports.
@@ -328,10 +331,12 @@ function SidebarUpdateControl() {
   const localUpdateVersion =
     state && action !== "none" ? getDesktopUpdateDownloadedVersion(state) : null;
   // A ready installer stays on the version the user confirmed. Only a download refreshes the feed.
-  const everything = useUpdateEverything(
-    localUpdateVersion,
-    undefined,
-    isConfirmingEverything && action === "download",
+  const everything = thisAppOnly(
+    useUpdateEverything(
+      localUpdateVersion,
+      undefined,
+      isConfirmingEverything && action === "download",
+    ),
   );
   const checkProviderUpdates = useCheckProviderUpdates();
   const providerCheckFailed = useAtomValue(providerUpdateCheckFailedAtom);
@@ -415,9 +420,10 @@ function SidebarUpdateControl() {
     setIsActionPending(true);
 
     if (action === "download") {
-      void downloadLocalUpdate(bridge, { notifyDownloaded: true }).finally(() =>
-        setIsActionPending(false),
-      );
+      void mayInstall(localUpdateVersion, toastUpdateError)
+        .then((may) => (may ? downloadLocalUpdate(bridge, { notifyDownloaded: false }) : null))
+        .then((version) => version !== null && installLocalUpdate(bridge, version))
+        .finally(() => setIsActionPending(false));
       return;
     }
 
@@ -689,6 +695,7 @@ function SidebarUpdateControl() {
                   ) : (
                     <span className="whitespace-pre-line">{tooltip}</span>
                   )}
+                  <DownloadHint action={action} />
                 </TooltipPopup>
               ) : null}
             </Tooltip>
@@ -710,6 +717,7 @@ function SidebarUpdateControl() {
                 tooltipStyle
               >
                 <SidebarUpdateReleaseNotes shell={window.desktopBridge} state={state} />
+                <DownloadHint action={action} />
               </PopoverPopup>
             ) : null}
           </Popover>
