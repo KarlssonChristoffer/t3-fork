@@ -1,8 +1,9 @@
 // Fetches the builds this computer needs from the build machine, over the user's own ssh. Run every 10 minutes.
 //   node pull.mjs <ssh host> <remote folder> <frontend folder> <app exe>
 // The remote folder is absolute, or relative to the home folder there, and holds <version>/ folders made by `t3-frontend.mjs seal`.
-// Each run leaves pc-status.json there: { time, installed, installedReady, ready, lists, error };
+// Each run leaves pc-status.json there: { time, installed, installedReady, ready, lists, pickerWaiting, error };
 // lists has the sha256 of the t3-build.json of each ready version.
+// Where install-task.ps1 has put this script, last-run.json tells how the last run ended, whatever went wrong.
 // installedReady means that the installed app can open its build now.
 // <frontend folder>-work holds the half-fetched build, state.json and run.json (the run going on now). It is outside
 // the folder the app serves. On Windows both must be under %LOCALAPPDATA%, where other accounts can't write.
@@ -147,18 +148,19 @@ async function fetchBuild({ connect, folder, live, work, version, reserve, appRu
   const target = join(incoming, version);
   // What an interrupted run already fetched of this build is used; leftovers of others are not.
   for (const name of fs.existsSync(incoming) ? fs.readdirSync(incoming) : [])
-    if (name !== version && isVersion(name)) discard(join(incoming, name));
+    if (name !== version && isVersion(name)) discard(work, join(incoming, name));
   const text = await remote(connect, `cat '${folder}/${version}/${SEAL}'`, { read: readText(MAX_LIST_BYTES) });
   const list = parseList(text, version);
   frontend.requirePlausible(version);
   frontend.requireRoom(live, list);
   // A list from an earlier attempt may have named other files.
-  if (fs.existsSync(join(target, SEAL)) && fs.readFileSync(join(target, SEAL), "utf8") !== text) discard(target);
+  if (fs.existsSync(join(target, SEAL)) && fs.readFileSync(join(target, SEAL), "utf8") !== text) discard(work, target);
   const missing = list.files.filter(
     (file) => !holds(placeOf(live, list, file.name), file) && !holds(join(target, file.name), file),
   );
   const bytes = missing.reduce((sum, { size }) => sum + size, 0);
   frontend.requireSpace(live, bytes, reserve);
+  frontend.requirePlainWay(work, [SEAL, ...list.files.map(({ name }) => name)].map((name) => join(target, name)));
   writeWhole(join(target, SEAL), text);
   if (missing.length > 0)
     await remote(
@@ -171,7 +173,7 @@ async function fetchBuild({ connect, folder, live, work, version, reserve, appRu
       },
     );
   frontend.add(target, live, { move: true, appRunning });
-  if (discard(target)) console.error(printable(`left alone, not ours: files in ${target}`));
+  if (discard(work, target)) console.error(printable(`left alone, not ours: files in ${target}`));
   frontend.removeEmpty(incoming);
   return { version, files: missing.length, bytes };
 }
@@ -190,10 +192,27 @@ function installedVersion(exe, state, readVersion) {
 /** The folder that nobody but the user can write to, and that this program is allowed in. */
 const homeBase = () => (process.platform === "win32" ? process.env.LOCALAPPDATA : homedir());
 
-/** One run. Returns the status that the build machine was given. */
-export async function pull({ connect, folder, live: asked, exe, readVersion = frontend.appVersion, readRunning = frontend.appRunning, reserve, now = Date.now, base = homeBase() }) {
-  // Also keeps the folder name safe to put between quotes in the remote command.
-  if (!/^\/?\w[\w./-]*$/.test(folder) || folder.split("/").includes("..")) throw new Error("not a plain remote folder");
+const tellCommand = (folder) =>
+  `cat > '${folder}/pc-status.json.tmp' && mv '${folder}/pc-status.json.tmp' '${folder}/pc-status.json'`;
+
+/** One run. Returns the status that the build machine was given. When it can't even start, that is told there too. */
+export async function pull(options) {
+  try {
+    return await prepareAndRun(options);
+  } catch (error) {
+    const { connect, folder, now = Date.now } = options;
+    const status = { time: new Date(now()).toISOString(), installed: null, installedReady: false, ready: [], lists: {} };
+    const input = `${JSON.stringify({ ...status, pickerWaiting: false, error: printable(error.message ?? error).slice(0, 300) })}\n`;
+    if (isPlainRemote(folder)) await remote(connect, tellCommand(folder), { input, read: readText(1000) }).catch(() => {});
+    throw error;
+  }
+}
+
+// Also keeps the folder name safe to put between quotes in the remote command.
+const isPlainRemote = (folder) => /^\/?\w[\w./-]*$/.test(folder) && !folder.split("/").includes("..");
+
+async function prepareAndRun({ connect, folder, live: asked, exe, readVersion = frontend.appVersion, readRunning = frontend.appRunning, reserve, now = Date.now, base = homeBase() }) {
+  if (!isPlainRemote(folder)) throw new Error("not a plain remote folder");
   if (!isAbsolute(asked)) throw new Error("the frontend folder must be an absolute path");
   if (!base || !frontend.isInside(realPath(asked), realPath(base))) throw new Error(`the frontend folder must be under ${base}`);
   const live = claim(asked);
@@ -201,7 +220,11 @@ export async function pull({ connect, folder, live: asked, exe, readVersion = fr
   const appRunning = () => readRunning(exe);
   const statePath = join(work, "state.json");
   // Lets an uninstall end this run, and only this one.
-  writeWhole(join(work, "run.json"), JSON.stringify({ pid: process.pid, started: Math.round(Date.now() - process.uptime() * 1000) }));
+  try {
+    writeWhole(join(work, "run.json"), JSON.stringify({ pid: process.pid, started: Math.round(Date.now() - process.uptime() * 1000) }));
+  } catch (error) {
+    console.error(printable(error.message)); // on a full disk this run may still make room
+  }
   try {
     return await run({ connect, folder, live, work, statePath, exe, readVersion, appRunning, reserve, now });
   } finally {
@@ -224,6 +247,7 @@ async function run({ connect, folder, live, work, statePath, exe, readVersion, a
       errors.push(printable(error.message ?? error).slice(0, 300));
     }
   };
+  let pickerWaiting = false;
   const status = () => {
     const ready = frontend.readyBuilds(live);
     return {
@@ -231,14 +255,15 @@ async function run({ connect, folder, live, work, statePath, exe, readVersion, a
       installedReady: ready.includes(state.installed) && frontend.hasPicker(live),
       ready,
       lists: Object.fromEntries(ready.map((version) => [version, frontend.listOf(live, version).hash])),
+      pickerWaiting,
       error: errors[0] ?? null,
     };
   };
-  const tell = `cat > '${folder}/pc-status.json.tmp' && mv '${folder}/pc-status.json.tmp' '${folder}/pc-status.json'`;
+  const tell = tellCommand(folder);
   const stamped = (value) => `${JSON.stringify({ time: new Date(now()).toISOString(), ...value })}\n`;
 
   // Before anything else, so that the folder can be chosen in the app and says what it waits for.
-  await attempt(() => frontend.placePicker(live, appRunning));
+  await attempt(() => (pickerWaiting = frontend.placePicker(live, appRunning)));
   await attempt(() => {
     const full = !(now() - state.fullCheck < FULL_CHECK_MS) || now() < state.fullCheck;
     const problems = frontend.heal(live, full);
@@ -297,13 +322,37 @@ async function run({ connect, folder, live, work, statePath, exe, readVersion, a
   return { ...status(), fetched };
 }
 
+/** Runs `work` and notes how it ended next to this script, but only where the installer has put it. */
+async function noted(work) {
+  const note = ({ installed = null, installedReady = false, pickerWaiting = false, error = null }) => {
+    if (!fs.existsSync(join(import.meta.dirname, ".t3-frontend"))) return;
+    const path = join(import.meta.dirname, "last-run.json");
+    const time = new Date().toISOString();
+    try {
+      writeWhole(path, JSON.stringify({ time, installed, installedReady, pickerWaiting, error }));
+    } catch {
+      fs.rmSync(path, { force: true }); // on a full disk: no record is better than an old one that says all is well
+    }
+  };
+  try {
+    const result = await work();
+    if (result) note(result);
+    return result;
+  } catch (error) {
+    note({ error: printable(error.message ?? error).slice(0, 300) });
+    throw error;
+  }
+}
+
 if (import.meta.main)
   await frontend.main(async () => {
     const [host, folder, live, exe] = process.argv.slice(2);
     if (!exe) throw new Error("use: pull.mjs <ssh host> <remote folder> <frontend folder> <app exe>");
     setPriority(constants.priority.PRIORITY_BELOW_NORMAL);
-    if (!(await frontend.alone(live))) return []; // the run going on does the work
-    const { error, fetched } = await pull({ connect: sshTo(host), folder, live, exe });
-    if (error) throw new Error(error);
-    return fetched;
+    const result = await noted(async () => {
+      if (!(await frontend.alone(live))) return undefined; // the run going on does the work, and notes it
+      return pull({ connect: sshTo(host), folder, live, exe });
+    });
+    if (result?.error) throw new Error(result.error);
+    return result?.fetched ?? [];
   });

@@ -77,10 +77,47 @@ test("seal drops what the app never loads and refuses what it could not copy saf
     const bad = build(V1);
     write(bad, { [name]: "x" });
     assert.throws(() => seal(bad, V1), /file name/);
-    assert.ok(!fs.existsSync(join(bad, "t3-build.json")), "a failed seal leaves no list");
   }
   for (const version of ["latest", "../0.1.18", "0.1.18-nightly.20261224.6746/..", "0.1.18-x"])
     assert.throws(() => seal(build(V1), version), /version/);
+});
+
+test("a build that seal refuses is left exactly as it was", () => {
+  const useless = { "assets/a.js.map": "{}", ".vite/manifest.json": "{}", ".well-known/x.json": "{}" };
+  const noPage = build(V1);
+  fs.rmSync(join(noPage, "index.html"));
+  const noHead = build(V1);
+  write(noHead, { "index.html": "<html>" });
+  const badName = build(V1);
+  write(badName, { "a b.js": "x" });
+  for (const [dir, version] of [[noPage, V1], [noHead, V1], [badName, V1], [build(V1), "latest"], [build(V1), "0.1.18-nightly.99991231.1"]]) {
+    write(dir, useless);
+    const before = list(dir);
+    assert.throws(() => seal(dir, version));
+    assert.deepEqual(list(dir), before);
+  }
+});
+
+test("nothing behind a link inside our folder is deleted or written", () => {
+  const files = { "assets/lib-1/a.js": "same", "icons/x.png": "same" };
+  for (const place of ["assets/lib-1", `builds/${V1}`, "icons"]) {
+    const live = folder();
+    add(build(V1, files), live, own);
+    for (const n of [1, 2]) add(build(`0.1.19-nightly.20261225.${n}`), live, own); // so that prune drops V1
+    const outside = folder();
+    fs.cpSync(join(live, place), outside, { recursive: true });
+    fs.rmSync(join(live, place), { recursive: true });
+    fs.symlinkSync(outside, join(live, place), "junction");
+    const before = list(outside);
+    const { unknown } = prune(live, V2);
+    assert.deepEqual(list(outside), before, place);
+    assert.ok(!readyBuilds(live).includes(V1));
+    if (place !== "icons") assert.deepEqual(unknown.map((name) => name.replaceAll("\\", "/")), [place]);
+    if (place.startsWith("assets")) assert.throws(() => add(build(V2, { "assets/lib-1/b.js": "new" }), live, own), /link leads out/);
+    add(build(V2, { "icons/new.png": "new" }), live, own);
+    prune(live, V2);
+    assert.deepEqual(list(outside), before, place);
+  }
 });
 
 test("a half-copied, damaged, unsealed or extended build changes nothing", () => {
@@ -410,13 +447,13 @@ test("an invented version can't take the place of real ones", () => {
 test("a newer picker waits until the app is closed; a missing or cut-off one does not", () => {
   const live = claim(folder());
   const file = join(live, "index.html");
-  placePicker(live, () => ["1@1"]);
+  assert.equal(placePicker(live, () => ["1@1"]), false);
   assert.ok(hasPicker(live));
   const older = fs.readFileSync(file, "utf8").replace("Waiting", "Still waiting");
   assert.ok(!older.includes("\r"));
   const text = () => fs.readFileSync(file, "utf8");
   fs.writeFileSync(file, older);
-  placePicker(live, () => ["1@1"]);
+  assert.equal(placePicker(live, () => ["1@1"]), true); // waiting
   placePicker(live, () => { throw new Error("no answer"); });
   add(build(V1), live, own);
   assert.equal(text(), older);

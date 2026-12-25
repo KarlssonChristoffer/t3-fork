@@ -69,7 +69,7 @@ test("first run fetches the installed version's build and the newest, and then h
   const { time, ...status } = machine.status();
   assert.ok(Math.abs(Date.now() - Date.parse(time)) < 60_000);
   const lists = Object.fromEntries([3, 1].map((n) => [version(n), machine.hash(n)]));
-  assert.deepEqual(status, { installed: version(1), installedReady: true, ready: [version(3), version(1)], lists, error: null });
+  assert.deepEqual(status, { installed: version(1), installedReady: true, ready: [version(3), version(1)], lists, pickerWaiting: false, error: null });
 
   machine.calls = 0;
   const before = fs.statSync(join(machine.live, "index.html")).mtimeMs;
@@ -235,6 +235,8 @@ test("folders with the user's own files are refused before anything is changed",
       fs.writeFileSync(join(wrong, name), text);
     }
     await assert.rejects(machine.run(), /other files in it/);
+    assert.match(machine.status().error, /other files in it/); // the build machine hears of it all the same
+    assert.equal(machine.status().installedReady, false);
     for (const [name, text] of Object.entries(mine)) assert.equal(fs.readFileSync(join(wrong, name), "utf8"), text);
     fs.rmSync(wrong, { recursive: true });
   }
@@ -378,6 +380,88 @@ test("a second copy leaves at once and quietly", { skip: process.platform !== "w
   first.kill("SIGKILL");
   await gone;
   assert.equal(run().status, 1); // a killed run leaves nothing locked
+});
+
+test("a run that can't even start is noted next to the installed script", async () => {
+  const base = join(root, `${++count}`);
+  const scripts = join(base, "scripts");
+  const front = join(base, "front");
+  fs.mkdirSync(front, { recursive: true });
+  fs.mkdirSync(scripts);
+  for (const file of ["pull.mjs", "t3-frontend.mjs", "frontend-picker.html"]) fs.copyFileSync(new URL(file, import.meta.url), join(scripts, file));
+  fs.writeFileSync(join(front, "mine.txt"), "mine");
+  const env = { ...process.env, LOCALAPPDATA: base, HOME: base };
+  const run = () => spawnSync(process.execPath, [join(scripts, "pull.mjs"), "no-such-host.invalid", "out", front, join(base, "app.exe")], { encoding: "utf8", env });
+  assert.equal(run().status, 1);
+  assert.ok(!fs.existsSync(join(scripts, "last-run.json"))); // not in a folder that the installer didn't make
+  fs.writeFileSync(join(scripts, ".t3-frontend"), "");
+  assert.equal(run().status, 1);
+  const noted = JSON.parse(fs.readFileSync(join(scripts, "last-run.json"), "utf8"));
+  assert.match(noted.error, /other files in it|whole drive or holds/);
+  assert.equal(noted.installedReady, false);
+  assert.ok(Date.now() - Date.parse(noted.time) < 60_000);
+});
+
+// Every Task Scheduler command is replaced and module loading is off, so nothing can reach the real one.
+const pretend = `
+$ErrorActionPreference = 'Stop'
+Import-Module Microsoft.PowerShell.Management, Microsoft.PowerShell.Utility, CimCmdlets
+$PSModuleAutoLoadingPreference = 'None'
+$global:task = $null; $global:did = @()
+function global:New-Pretend($Description, $Execute, $Arguments) { [pscustomobject]@{ Description = $Description; State = 'Ready'; Actions = @([pscustomobject]@{ Execute = $Execute; Arguments = $Arguments }) } }
+function global:Get-ScheduledTask($TaskName, $TaskPath, $ErrorAction) { $global:task }
+function global:Get-ScheduledTaskInfo { process { [pscustomobject]@{ LastRunTime = 'then'; NextRunTime = 'soon' } } }
+function global:Stop-ScheduledTask($TaskName, $TaskPath) { $global:did += 'stop' }
+function global:Unregister-ScheduledTask($TaskName, $TaskPath, [switch]$Confirm) { $global:did += 'unregister'; $global:task = $null }
+function global:Register-ScheduledTask($TaskName, $TaskPath, $Xml, [switch]$Force) { $global:did += 'register'; $t = ([xml]$Xml).Task; $global:task = New-Pretend $t.RegistrationInfo.Description $t.Actions.Exec.Command $t.Actions.Exec.Arguments }
+function global:Start-ScheduledTask($TaskName, $TaskPath) { $global:did += 'start'; if ($env:LAST_RUN) { [IO.File]::WriteAllText("$env:T3_BASE\\scripts\\last-run.json", $env:LAST_RUN) } }
+foreach ($name in 'Get-ScheduledTask', 'Get-ScheduledTaskInfo', 'Stop-ScheduledTask', 'Unregister-ScheduledTask', 'Register-ScheduledTask', 'Start-ScheduledTask') { if ((Get-Command $name).Module) { throw "$name is the real one" } }
+if ($env:FOREIGN) { $global:task = New-Pretend 'Backup of my photos' 'C:\\backup.exe' '--all' }
+$options = @{ SshHost = 'box'; RemoteFolder = 'out'; Scripts = "$env:T3_BASE\\scripts"; Frontend = "$env:T3_BASE\\front"; AppExe = "$env:T3_BASE\\app.exe"; WaitSeconds = 1; TaskName = 't3-pretend' }
+foreach ($action in $env:ACTIONS -split ',') { try { & $env:INSTALLER $action @options } catch { "THREW $_" } }
+"DID $($global:did -join ',')"
+`;
+
+test("install, status and uninstall say what is true and touch only our own task", { skip: process.platform !== "win32" }, () => {
+  const base = fs.mkdtempSync(join(process.env.LOCALAPPDATA, "Temp", "t3-installer-"));
+  try {
+    fs.writeFileSync(join(base, "app.exe"), "");
+    fs.writeFileSync(join(base, "pretend.ps1"), pretend.replaceAll("\\\\", "\\"));
+    const run = (actions, env = {}) => {
+      const result = spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(base, "pretend.ps1")], {
+        encoding: "utf8", env: { ...process.env, T3_BASE: base, INSTALLER: fileURLToPath(new URL("install-task.ps1", import.meta.url)), ACTIONS: actions, LAST_RUN: "", FOREIGN: "", ...env } });
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout;
+    };
+    const last = (more, age = 0) => JSON.stringify({ time: new Date(Date.now() - age).toISOString(), installed: version(1), installedReady: true, pickerWaiting: false, error: null, ...more });
+
+    const foreign = run("install,uninstall,status", { FOREIGN: "1" });
+    assert.equal(foreign.match(/THREW There is another task/g)?.length, 2, foreign);
+    assert.match(foreign, /DID \r?\n/);
+    assert.ok(!fs.existsSync(join(base, "scripts")));
+
+    const good = run("install,status", { LAST_RUN: last() });
+    assert.match(good, /Ready\. In the app, choose View/);
+    assert.match(good, /DID register,start/);
+    assert.doesNotMatch(good, /WARNING|PROBLEM|Not ready|waiting until/);
+    const none = run("install", { LAST_RUN: last({ installedReady: false, error: "no build for it" }) });
+    assert.match(none, /Not ready: no build for it\r?\nDon't choose/);
+    assert.doesNotMatch(none, /pick this folder/);
+    assert.match(run("install"), /Not ready: the first run has not finished after 1 seconds/); // the old record doesn't count
+
+    const status = (record) => {
+      fs.writeFileSync(join(base, "scripts", "last-run.json"), record);
+      return run("status");
+    };
+    assert.match(status(last({}, 45 * 60_000)), /WARNING: that is more than 30 minutes/);
+    assert.match(status(last({ installedReady: false, error: "disk too full" })), /PROBLEM in that run: disk too full[^]*does NOT have/);
+    assert.match(status(last({ pickerWaiting: true })), /waiting until the app has been closed/);
+    const gone = run("install,uninstall", { LAST_RUN: last() });
+    assert.match(gone, /DID register,start,stop,unregister/);
+    assert.ok(!fs.existsSync(join(base, "scripts")));
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true, maxRetries: 5 });
+  }
 });
 
 test("the installer refuses unsafe folders, and uninstall ends only the run it can recognise", { skip: process.platform !== "win32" }, async () => {
