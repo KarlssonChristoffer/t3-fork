@@ -3,11 +3,13 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join, parse as parsePath } from "node:path";
+import { connect } from "node:net";
+import { createHash } from "node:crypto";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { add, appStarted, appVersion, check, heal, listOf, newestFirst, parseList, placeOf, prune as pruneFor, readyBuilds, replacedLists, seal } from "./t3-frontend.mjs";
+import { add, alone, appRunning, appVersion, check, claim, hasPicker, heal, listOf, newestFirst, parseList, placePicker, placeOf, printable, prune as pruneFor, readyBuilds, realPath, replacedLists, requirePlausible, seal } from "./t3-frontend.mjs";
 
 const root = fs.mkdtempSync(join(tmpdir(), "t3-frontend-"));
 after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
@@ -16,7 +18,8 @@ const windows = { skip: process.platform !== "win32" };
 const V1 = "0.1.18-nightly.20261224.6746";
 const V2 = "0.1.18-nightly.20261225.6800";
 const own = { reserve: 0 };
-const prune = (live, installed, more) => pruneFor(live, installed, { appStarted: () => null, ...more });
+const prune = (live, installed, more) => pruneFor(live, installed, { appRunning: () => [], ...more });
+const open = { appRunning: () => ["10@1", "11@2"] };
 let count = 0;
 const folder = () => join(root, `${++count}`);
 function write(dir, files) {
@@ -106,11 +109,13 @@ test("a file list is refused for bad names, sizes, hashes, counts and versions",
   assert.equal(parse([file("assets/pdfjs-6.4.299/a_b.C-1+x@2.wasm")]).files.length, 2);
   for (const name of ["../x.js", "assets/../../x.js", "/x.js", "C:/x.js", "C:x.js", "assets\\x.js", "a/./b", "a//b", "a/", "x.",
     "x.js:stream", "CON", "assets/nul.js", "assets/COM1.js", "", ".hidden", "a\nb", "a\0b", "x".repeat(151), "builds/x.html",
-    "Builds/x.html", "assets", "t3-build.json", "INDEX.html", 5, null])
+    "Builds/x.html", "assets", "t3-build.json", "INDEX.html", "ASSETS/x.js", "Assets/x.js", "index.html/x.js", `assets/${"x".repeat(101)}`, 5, null])
     assert.throws(() => parse([file(name)]), /file name/, String(name));
   for (const size of [-1, 1.5, "1", 1e9]) assert.throws(() => parse([file("a.js", { size })]), /bad size/);
   for (const bad of ["", "zz", null, hash.toUpperCase().replace("0", "A")])
     assert.throws(() => parse([file("a.js", { sha256: bad })]), /bad hash/);
+  assert.throws(() => parse([file("favicon.ico"), file("favicon.ico/x.png")]), /also a folder/);
+  assert.throws(() => parse([file("assets/A.js/x"), file("assets/a.js")]), /also a folder/);
   assert.throws(() => parse(Array.from({ length: 5001 }, (_, i) => file(`a${i}`))), /not valid/);
   assert.throws(() => parse(Array.from({ length: 5 }, (_, i) => file(`a${i}`, { size: 99_000_000 }))), /too big/);
   assert.throws(() => parse([], V2), /says it is/);
@@ -171,10 +176,17 @@ test("killed at any moment, a selectable build is always complete, and a rerun f
     await gone;
     check(live, V1);
     if (readyBuilds(live).includes(V2)) check(live, V2);
-    else cutShort += 1;
+    else {
+      cutShort += 1;
+      const tidied = `${live}-tidied`;
+      fs.cpSync(live, tidied, { recursive: true });
+      assert.deepEqual(prune(tidied, V1).unknown, []); // everything that was copied is known and goes again
+      assert.ok(!list(tidied).some((name) => name.includes("assets/c") || name.includes(V2)));
+      check(tidied, V1);
+    }
     add(source, live, own);
     check(live, V2);
-    prune(live, V1);
+    assert.deepEqual(prune(live, V1).unknown, []);
     assert.ok(!list(live).some((name) => name.endsWith(".tmp")));
   }
   assert.ok(cutShort > 0, "no run was cut short, so this proved nothing");
@@ -190,7 +202,6 @@ function rebuild(n, files) {
   return dir;
 }
 const opens = (live) => /r(\d+);/.exec(page(live, V1))[1];
-const started = (live, at) => ({ appStarted: () => at });
 
 test("a rebuild of the same version replaces the page and keeps the old chunks for open windows", () => {
   const live = folder();
@@ -202,15 +213,16 @@ test("a rebuild of the same version replaces the page and keeps the old chunks f
   assert.equal(opens(live), "2");
   assert.notEqual(listOf(live, V1).hash, first.hash);
   check(live, V1);
-  const now = Date.now();
   const has = (n) => fs.existsSync(join(live, chunk(n)));
-  // The first prune notes the time; then the app that was open all along still counts, a new start does not.
-  prune(live, V1, { now, ...started(live, now - 5000) });
-  prune(live, V1, { now: now + 1000, ...started(live, now - 5000) });
-  prune(live, V1, { now: now + 1000, appStarted: () => { throw new Error("no answer"); } });
+  // The first prune notes who runs. As long as one of those lives, a window may show the old build. The clock plays
+  // no part: a process started in what is now the future counts like any other.
+  const later = String((Date.now() + 36e5) * 1e4);
+  prune(live, V1, { appRunning: () => ["10@5", `11@${later}`] });
+  prune(live, V1, { appRunning: () => [`11@${later}`, "12@9"] });
+  prune(live, V1, { appRunning: () => { throw new Error("no answer"); } });
   assert.ok(has(1) && fs.existsSync(placeOf(live, first, "index.html")));
   assert.equal(icon(live), "2");
-  prune(live, V1, { now: now + 9000, ...started(live, now + 5000) });
+  prune(live, V1, { appRunning: () => ["11@77", "12@9"] }); // the number 11 is another process now
   assert.ok(!has(1) && has(2));
   assert.deepEqual(replacedLists(live, V1), []);
   assert.equal(fs.readdirSync(join(live, "builds", V1)).length, 1);
@@ -223,23 +235,21 @@ test("replaced builds of a version that no app runs are dropped at once", () => 
   const live = folder();
   add(rebuild(1), live, own);
   add(rebuild(2), live, own);
-  prune(live, V2, started(live, 0));
+  prune(live, V2, open);
   assert.ok(!fs.existsSync(join(live, chunk(1))));
   check(live, V1);
 });
 
 test("an app left open through many rebuilds keeps five replaced builds; the sixth waits for a restart", () => {
   const live = folder();
-  const now = Date.now();
-  const tidy = (at) => { prune(live, V1, { now, appStarted: () => at }); prune(live, V1, { now, appStarted: () => at }); };
-  for (let n = 1; n <= 6; n += 1) { add(rebuild(n), live, own); tidy(1); }
+  for (let n = 1; n <= 6; n += 1) { add(rebuild(n), live, own); prune(live, V1, open); prune(live, V1, open); }
   const before = list(live);
   assert.throws(() => add(rebuild(7), live, own), /restart the app/);
   assert.deepEqual(list(live), before);
   for (let n = 1; n <= 6; n += 1) assert.ok(fs.existsSync(join(live, chunk(n))));
   add(rebuild(3), live, own); // one that is still here is no extra
   assert.equal(opens(live), "3");
-  tidy(now + 1);
+  prune(live, V1, { appRunning: () => ["20@3"] });
   add(rebuild(7), live, own);
   assert.equal(opens(live), "7");
   check(live, V1);
@@ -275,7 +285,7 @@ test("killed at any moment during a replacement, the old or the new build is rea
       assert.ok(fs.readFileSync(join(live, name)).equals(fs.readFileSync(join(sources[now], name))), name);
     heal(live, true);
     assert.deepEqual(readyBuilds(live), [V1]);
-    prune(live, V1, started(live, 0));
+    assert.deepEqual(prune(live, V1, open).unknown, []);
     add(sources[2], live, own);
     assert.equal(opens(live), "2");
     check(live, V1);
@@ -290,8 +300,8 @@ test("cut short between the new list and the new page, the old page opens until 
   const old = page(live, V1);
   add(rebuild(2), live, own);
   fs.writeFileSync(join(live, "builds", `${V1}.html`), old);
-  prune(live, V1, { now: Date.now() + 1000 }); // must not start the clock while the old page can still be opened
-  assert.ok(!list(live).some((name) => name.endsWith("replaced-at")));
+  prune(live, V1); // must not note who runs while the old page can still be opened
+  assert.ok(!list(live).some((name) => name.endsWith(".open-in")));
   assert.ok(fs.existsSync(join(live, chunk(1))));
   assert.deepEqual(heal(live, false), []);
   assert.equal(opens(live), "2");
@@ -336,17 +346,117 @@ test("a disk that fills up midway leaves the older build and no trace of the new
   assert.throws(() => add(build(V2, big), live, { reserve: -1e12 }), { code: "ENOSPC" });
   assert.deepEqual(readyBuilds(live), [V1]);
   check(live, V1);
-  assert.ok(prune(live, V1) > 0);
+  assert.ok(prune(live, V1).removed > 0);
   assert.ok(!list(live).some((name) => name.includes("big")));
   check(live, V1);
 });
 
-test("a folder with other files in it is refused", () => {
+test("a folder that isn't ours is never touched, whatever is in it", () => {
   const live = folder();
-  write(live, { "assets/holiday.jpg": "mine" });
-  assert.throws(() => add(build(V1), live, own), /empty folder/);
-  prune(live, V1);
-  assert.deepEqual(list(live), ["assets", "assets/holiday.jpg"]);
+  write(live, { "assets/holiday.jpg": "mine", "builds/thesis.docx": "mine", [`builds/${V1}.html`]: "mine" });
+  const before = list(live);
+  assert.throws(() => add(build(V1), live, own), /other files in it/);
+  assert.throws(() => prune(live, V1), /not a folder made by/);
+  assert.throws(() => heal(live, true), /not a folder made by/);
+  assert.throws(() => placePicker(live, () => []), /not a folder made by/);
+  assert.deepEqual(list(live), before);
+  for (const wide of [parsePath(root).root, homedir(), dirname(homedir())]) assert.throws(() => claim(wide), /whole drive or holds/);
+  assert.throws(() => claim("relative"), /absolute/);
+  const linked = claim(folder());
+  fs.symlinkSync(join(live, "assets"), join(linked, "assets"), "junction");
+  assert.throws(() => prune(linked, V1), /not a plain folder/);
+  assert.deepEqual(list(live), before);
+});
+
+test("in our own folder, files that no list names are left alone and reported", () => {
+  const live = folder();
+  add(build(V1), live, own);
+  const mine = ["assets/holiday.jpg", "builds/notes.txt", `builds/${V1}/letter.txt`, "builds/old/x.txt"];
+  write(live, Object.fromEntries(mine.map((name) => [name, "mine"])));
+  write(live, { "assets/a.js.0b8c1f0e-1111-4111-8111-111111111111.tmp": "cut off", "index.html.0b8c1f0e-1111-4111-8111-111111111111.tmp": "" });
+  const { unknown } = prune(live, V2);
+  assert.deepEqual(unknown.map((name) => name.replaceAll("\\", "/")).sort(), mine.toSorted());
+  for (const name of mine) assert.ok(fs.existsSync(join(live, name)));
+  assert.ok(!list(live).some((name) => name.endsWith(".tmp")));
+});
+
+test("names that differ only in case can't damage another build", () => {
+  const live = folder();
+  add(build(V1, { "assets/Lib-aaaa.js": "one" }), live, own);
+  assert.throws(() => add(build(V2, { "assets/lib-aaaa.js": "two" }), live, own), /other content/);
+  assert.throws(() => add(build(V2, { "assets/LIB-aaaa.js/x.js": "two" }), live, own), /other content/);
+  check(live, V1);
+  add(build(V2, { "assets/lib-aaaa.js": "one" }), live, own);
+  prune(live, V2, { previous: V2 });
+  for (const n of [1, 2, 3]) add(build(`0.1.18-nightly.20261223.${n}`), live, own);
+  prune(live, V2, { offered: ["0.1.18-nightly.20261223.3", "0.1.18-nightly.20261223.2"] });
+  assert.ok(!readyBuilds(live).includes(V1)); // removed, but not the file that V2 calls something else
+  check(live, V2);
+});
+
+test("an invented version can't take the place of real ones", () => {
+  for (const day of ["99991231", "20261399", "20260231", "00000000"]) {
+    const version = `0.1.18-nightly.${day}.1`;
+    assert.throws(() => seal(build(V1), version), /version date/);
+    assert.throws(() => requirePlausible(version), /version date/);
+  }
+  const live = folder();
+  const versions = ["999.0.0", "998.0.0", V2, V1];
+  for (const version of versions) add(build(version), live, own);
+  prune(live, V1, { offered: [V2] }); // the build machine has removed the invented ones
+  assert.deepEqual(readyBuilds(live), ["999.0.0", V2, V1]);
+});
+
+test("a newer picker waits until the app is closed; a missing or cut-off one does not", () => {
+  const live = claim(folder());
+  const file = join(live, "index.html");
+  placePicker(live, () => ["1@1"]);
+  assert.ok(hasPicker(live));
+  const older = fs.readFileSync(file, "utf8").replace("Waiting", "Still waiting");
+  assert.ok(!older.includes("\r"));
+  const text = () => fs.readFileSync(file, "utf8");
+  fs.writeFileSync(file, older);
+  placePicker(live, () => ["1@1"]);
+  placePicker(live, () => { throw new Error("no answer"); });
+  add(build(V1), live, own);
+  assert.equal(text(), older);
+  placePicker(live, () => []);
+  assert.notEqual(text(), older);
+  fs.writeFileSync(file, older.slice(0, 500));
+  assert.ok(!hasPicker(live));
+  placePicker(live, () => ["1@1"]);
+  assert.ok(hasPicker(live));
+});
+
+test("nothing printed can carry control characters", () => {
+  assert.equal(printable("a\u001b[2Jb\r\nc\u202ed\u009b å"), "a?[2Jb??c?d? å");
+  const bad = build(V1);
+  editList(bad, (sealed) => sealed.files.push({ name: "\u001b]0;x", size: 1, sha256: "0" }));
+  const { status, stderr } = spawnSync(process.execPath, [script, "add", bad, folder()], { encoding: "utf8" });
+  assert.equal(status, 1);
+  assert.match(stderr, /^bad file name: \?\]0;x\r?\n$/);
+});
+
+test("a command waits for no one: it is refused while another run works, and ends though someone is connected", async () => {
+  const live = folder();
+  const source = build(V1);
+  const holder = spawn(process.execPath, ["--input-type=module", "-e", `
+    import { alone, main } from ${JSON.stringify(new URL("t3-frontend.mjs", import.meta.url).href)};
+    await main(async () => { console.log(await alone(process.argv[1])); await new Promise((done) => process.stdin.once("data", done)); return []; });`, live]);
+  const gone = new Promise((done) => holder.once("exit", done));
+  await new Promise((done) => holder.stdout.once("data", done));
+  assert.equal(await alone(live.toUpperCase()), false);
+  const busy = spawnSync(process.execPath, [script, "add", source, live], { encoding: "utf8" });
+  assert.equal(busy.status, 1);
+  assert.match(busy.stderr, /another run/);
+  const id = createHash("sha256").update(realPath(live).toLowerCase()).digest("hex").slice(0, 32);
+  const socket = connect(process.platform === "win32" ? `\\\\.\\pipe\\t3-frontend-${id}` : `\0t3-frontend-${id}`);
+  const closed = new Promise((done) => socket.once("close", done));
+  socket.on("error", () => {});
+  await closed; // thrown out at once
+  holder.stdin.write("x");
+  assert.equal(await gone, 0);
+  assert.equal(spawnSync(process.execPath, [script, "add", source, live], { encoding: "utf8" }).status, 0);
 });
 
 test("a file another program holds open is waited for", windows, async () => {
@@ -372,7 +482,7 @@ test("prune keeps the installed build, the newest two and the ones asked for", (
   for (const version of readyBuilds(live)) check(live, version);
   assert.ok(!fs.existsSync(join(live, "assets", `main-${versions[2]}.js`)));
   assert.ok(!fs.existsSync(join(live, "builds", versions[2])));
-  assert.throws(() => prune(live, "unknown"), /installed version/);
+  assert.throws(() => prune(live, "unknown"), /not a version/);
 });
 
 test("prune keeps every file of a build whose page is in use and can't be removed", windows, async () => {
@@ -390,7 +500,7 @@ test("prune keeps every file of a build whose page is in use and can't be remove
   assert.deepEqual(readyBuilds(live), [versions[3], versions[2]]);
 });
 
-test("the version comes from an exe's version text, and a missing or foreign exe is an error", windows, () => {
+test("the version comes from an exe's version text, and a missing or foreign exe is an error", windows, async () => {
   const exe = join(root, "Fake T3 (it's).exe");
   // Windows' own C# compiler writes the text field that the real installer writes too.
   fs.writeFileSync(join(root, "a.cs"), `[assembly: System.Reflection.AssemblyFileVersion("${V2}")] class A { static void Main() {} }`);
@@ -398,8 +508,21 @@ test("the version comes from an exe's version text, and a missing or foreign exe
   assert.equal(appVersion(exe), V2);
   assert.throws(() => appVersion(join(root, "none.exe")));
   assert.throws(() => appVersion(join(process.env.SystemRoot, "System32", "where.exe")));
-  assert.equal(appStarted(exe), null);
-  assert.ok(Math.abs(appStarted(process.execPath) - Date.now()) < 30 * 86_400_000); // node itself is running
+  assert.deepEqual(appRunning(exe), []);
+  // Found through a link too, and under its own name wherever it is.
+  const real = join(root, "real app");
+  fs.mkdirSync(real);
+  fs.copyFileSync(join(process.env.SystemRoot, "System32", "PING.EXE"), join(real, "T3 stand-in.exe"));
+  fs.symlinkSync(real, join(root, "link"), "junction");
+  const child = spawn(join(root, "link", "T3 stand-in.exe"), ["-n", "60", "127.0.0.1"], { stdio: "ignore" });
+  const ended = new Promise((done) => child.once("exit", done));
+  for (const path of [join(real, "T3 stand-in.exe"), join(root, "link", "T3 stand-in.exe"), join(root, "elsewhere", "T3 stand-in.exe")]) {
+    const ids = appRunning(path);
+    assert.equal(ids.length, 1, path);
+    assert.match(ids[0], new RegExp(`^${child.pid}@[1-9]\\d+$`));
+  }
+  child.kill();
+  await ended;
   const live = folder();
   add(build(V1), live, own);
   const run = () => spawnSync(process.execPath, [script, "check", live, exe]).status;

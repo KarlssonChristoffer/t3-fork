@@ -10,7 +10,7 @@ import { Readable } from "node:stream";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { pull, sshTo, unpack } from "./pull.mjs";
-import { check, listOf, parseList, readyBuilds, seal } from "./t3-frontend.mjs";
+import { check, hasPicker, listOf, parseList, readyBuilds, seal } from "./t3-frontend.mjs";
 
 const root = fs.mkdtempSync(join(tmpdir(), "t3-pull-"));
 after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
@@ -51,7 +51,7 @@ function setup() {
     hash: (n) => createHash("sha256").update(fs.readFileSync(join(machine.out, version(n), "t3-build.json"))).digest("hex"),
     status: () => JSON.parse(fs.readFileSync(join(machine.out, "pc-status.json"), "utf8")),
     run: (more) =>
-      pull({ connect: machine.connect, folder: "out", live: machine.live, exe: app, readVersion: () => machine.installed, readStart: () => null, reserve: 0, ...more }),
+      pull({ connect: machine.connect, folder: "out", live: machine.live, exe: app, readVersion: () => machine.installed, readRunning: () => [], reserve: 0, base: root, ...more }),
   };
   fs.mkdirSync(machine.out, { recursive: true });
   machine.install(1);
@@ -104,11 +104,11 @@ test("a rebuild of the installed and of the newest version is fetched, an old on
   const picker = fs.statSync(join(machine.live, "index.html")).mtimeMs;
   for (const n of [1, 2, 3]) machine.rebuild(n, { "assets/mine-b.js": `new ${n}`, "index.html": `<html><head></head>again ${n}</html>` });
   fs.rmSync(join(machine.out, version(2), "assets/mine-b.js"));
-  const { fetched, error } = await machine.run({ readStart: () => 0 });
+  const { fetched, error } = await machine.run({ readRunning: () => ["1@1"] });
   assert.equal(error, "assets/mine-b.js has other content in " + version(1));
   // Real asset names carry their content's hash; give them that and it works.
   for (const n of [1, 3]) machine.rebuild(n, { [`assets/mine-b${n}.js`]: `new ${n}`, "index.html": `<html><head></head>again ${n}</html>` });
-  const again = await machine.run({ readStart: () => 0 });
+  const again = await machine.run({ readRunning: () => ["1@1"] });
   assert.equal(again.error, null);
   assert.deepEqual([...fetched, ...again.fetched].map((build) => build.version).slice(-1), [version(3)]);
   for (const n of [1, 3]) {
@@ -207,6 +207,86 @@ test("no network, a missing remote folder and a cut-off transfer change nothing 
   assert.deepEqual(readyBuilds(machine.live), [2, 1].map(version));
 });
 
+test("the first run makes a folder that can be chosen in the app, even without any build", async () => {
+  const machine = setup();
+  const { installedReady, error } = await machine.run();
+  assert.equal(installedReady, false);
+  assert.match(error, /no build for the installed version/);
+  assert.ok(hasPicker(machine.live));
+});
+
+test("a picker that is gone is put back by the next run, and until then nothing counts as ready", async () => {
+  const machine = setup();
+  machine.build(1);
+  await machine.run();
+  fs.rmSync(join(machine.live, "index.html"));
+  await machine.run({ connect: () => [bash, ["-c", "exit 255"]] });
+  assert.ok(hasPicker(machine.live));
+  assert.equal((await machine.run()).installedReady, true);
+});
+
+test("folders with the user's own files are refused before anything is changed", async () => {
+  const machine = setup();
+  machine.build(1);
+  const mine = { "builds/thesis.docx": "mine", "assets/photo.jpg": "mine", "incoming/holiday/a.jpg": "mine", "state.json": "mine" };
+  for (const wrong of [machine.live, `${machine.live}-work`]) {
+    for (const [name, text] of Object.entries(mine)) {
+      fs.mkdirSync(join(wrong, name, ".."), { recursive: true });
+      fs.writeFileSync(join(wrong, name), text);
+    }
+    await assert.rejects(machine.run(), /other files in it/);
+    for (const [name, text] of Object.entries(mine)) assert.equal(fs.readFileSync(join(wrong, name), "utf8"), text);
+    fs.rmSync(wrong, { recursive: true });
+  }
+  await assert.rejects(machine.run({ base: join(root, "elsewhere") }), /must be under/);
+  await assert.rejects(machine.run({ live: root }), /must be under/);
+  fs.symlinkSync(tmpdir(), join(root, "way-out"), "junction");
+  await assert.rejects(machine.run({ live: join(root, "way-out", "front") }), /must be under/);
+  await machine.run();
+  fs.mkdirSync(join(`${machine.live}-work`, "incoming/holiday"), { recursive: true });
+  fs.writeFileSync(join(`${machine.live}-work`, "incoming/holiday/a.jpg"), "mine");
+  machine.build(2);
+  assert.equal((await machine.run()).error, null);
+  assert.ok(fs.existsSync(join(`${machine.live}-work`, "incoming/holiday/a.jpg")));
+});
+
+test("what a killed run left in the half-fetched build does not block it", async () => {
+  const machine = setup();
+  machine.build(1);
+  await machine.run({ reserve: Number.MAX_SAFE_INTEGER });
+  const target = join(`${machine.live}-work`, "incoming", version(1));
+  fs.mkdirSync(target, { recursive: true });
+  fs.writeFileSync(join(target, "t3-build.json.0b8c1f0e-1111-4111-8111-111111111111.tmp"), "{");
+  fs.writeFileSync(join(`${machine.live}-work`, "state.json.0b8c1f0e-1111-4111-8111-111111111111.tmp"), "{");
+  assert.equal((await machine.run()).error, null);
+  check(machine.live, version(1));
+  assert.deepEqual(fs.readdirSync(`${machine.live}-work`).sort(), [".t3-frontend", "state.json"]);
+});
+
+test("without the app's exe the last known version still counts, and builds don't pile up", async () => {
+  const machine = setup();
+  for (const n of [1, 2, 3]) machine.build(n);
+  await machine.run();
+  fs.rmSync(join(machine.out, "../../app.exe"));
+  for (const n of [4, 5, 6]) {
+    machine.build(n);
+    assert.match((await machine.run()).error, /ENOENT/);
+  }
+  assert.deepEqual(readyBuilds(machine.live), [6, 5, 1].map(version));
+});
+
+test("an impossible version is refused without holding up the real newest", async () => {
+  const machine = setup();
+  machine.build(1);
+  machine.build(2);
+  const bogus = "0.1.18-nightly.99991231.1";
+  fs.cpSync(join(machine.out, version(2)), join(machine.out, bogus), { recursive: true });
+  assert.match((await machine.run()).error, /not a possible version date/);
+  assert.deepEqual(readyBuilds(machine.live), [2, 1].map(version));
+  fs.rmSync(join(machine.out, bogus), { recursive: true });
+  assert.equal((await machine.run()).error, null);
+});
+
 test("a full disk is reported and nothing is fetched", async () => {
   const machine = setup();
   machine.build(1);
@@ -223,8 +303,8 @@ test("killed while receiving, a rerun uses what had arrived", async () => {
   const child = spawn(process.execPath, ["--input-type=module", "-e", `
     import { pull } from ${JSON.stringify(new URL("pull.mjs", import.meta.url).href)};
     const [bash, home, live, exe] = process.argv.slice(1);
-    await pull({ connect: (c) => [bash, ["-c", 'cd "$0" && ' + c, home]], folder: "out", live, exe, readVersion: () => "${version(1)}", readStart: () => null, reserve: 0 });
-  `, bash, join(machine.out, "..").replaceAll("\\", "/"), machine.live, join(machine.out, "../../app.exe")]);
+    await pull({ connect: (c) => [bash, ["-c", 'cd "$0" && ' + c, home]], folder: "out", live, exe, readVersion: () => "${version(1)}", readRunning: () => [], reserve: 0, base: process.argv[5] });
+  `, bash, join(machine.out, "..").replaceAll("\\", "/"), machine.live, join(machine.out, "../../app.exe"), root]);
   const gone = new Promise((done) => child.once("exit", done));
   while (child.exitCode === null && !(fs.existsSync(incoming) && fs.readdirSync(incoming).length > 5))
     await new Promise((done) => setTimeout(done, 1));
@@ -234,7 +314,7 @@ test("killed while receiving, a rerun uses what had arrived", async () => {
   const { fetched } = await machine.run();
   assert.ok(fetched[0].files < 45 && fetched[0].files > 0, `${fetched[0].files}`);
   check(machine.live, version(1));
-  assert.deepEqual(fs.readdirSync(`${machine.live}-work`), ["state.json"]);
+  assert.deepEqual(fs.readdirSync(`${machine.live}-work`).sort(), [".t3-frontend", "state.json"]);
 });
 
 const wanted = [{ name: "assets/a.js", size: 3, sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" }]; // "abc"
@@ -288,7 +368,7 @@ test("a second copy leaves at once and quietly", { skip: process.platform !== "w
   const script = fileURLToPath(new URL("pull.mjs", import.meta.url));
   const live = join(root, "single");
   const first = spawn(process.execPath, ["--input-type=module", "-e", `
-    import { alone } from ${JSON.stringify(new URL("pull.mjs", import.meta.url).href)};
+    import { alone } from ${JSON.stringify(new URL("t3-frontend.mjs", import.meta.url).href)};
     console.log(await alone(process.argv[1])); setInterval(() => {}, 1000);`, live]);
   assert.equal(String(await new Promise((done) => first.stdout.once("data", done))).trim(), "true");
   const run = () => spawnSync(process.execPath, [script, "no-such-host.invalid", "out", live, join(root, "none.exe")], { encoding: "utf8" });
@@ -298,6 +378,65 @@ test("a second copy leaves at once and quietly", { skip: process.platform !== "w
   first.kill("SIGKILL");
   await gone;
   assert.equal(run().status, 1); // a killed run leaves nothing locked
+});
+
+test("the installer refuses unsafe folders, and uninstall ends only the run it can recognise", { skip: process.platform !== "win32" }, async () => {
+  const base = fs.mkdtempSync(join(process.env.LOCALAPPDATA, "Temp", "t3-installer-"));
+  const scripts = join(base, "scripts");
+  const front = join(base, "front");
+  const children = [];
+  try {
+    const installer = fileURLToPath(new URL("install-task.ps1", import.meta.url));
+    // "xml" and an uninstall of a task that doesn't exist: neither changes the Task Scheduler.
+    const installerRun = (action, more = []) =>
+      spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", installer, action, "-TaskName", "t3-no-such-task", "-SshHost", "box", "-RemoteFolder", "out", "-Scripts", scripts, "-Frontend", front, ...more], { encoding: "utf8" });
+    const { status, stdout } = installerRun("xml");
+    assert.equal(status, 0);
+    assert.match(stdout, /<MultipleInstancesPolicy>IgnoreNew/);
+    fs.mkdirSync(join(base, "mine", "builds"), { recursive: true });
+    fs.symlinkSync(join(base, "mine"), join(base, "link"), "junction");
+    const bad = ["F:/", "F:\\", "C:\\Users", process.env.USERPROFILE, process.env.LOCALAPPDATA, "C:\\t3-front", join(base, "mine"),
+      join(base, "link", "x"), `${base}\\..\\x`, `${base}\\%TEMP%`, `${base}\\a:b`, join(scripts, "x"), scripts, "relative"];
+    for (const folder of bad) assert.notEqual(installerRun("xml", ["-Frontend", folder]).status, 0, folder);
+
+    const place = (folder) => {
+      fs.mkdirSync(folder, { recursive: true });
+      fs.writeFileSync(join(folder, ".t3-frontend"), "");
+    };
+    place(front);
+    place(`${front}-work`);
+    fs.writeFileSync(join(base, "other.mjs"), "setInterval(() => {}, 1000);");
+    const start = (file) => {
+      const child = spawn(process.execPath, [file], { stdio: ["ignore", "pipe", "ignore"] });
+      children.push(child);
+      return child;
+    };
+    const uninstall = (child, started) => {
+      place(scripts); // the uninstall before this one has removed it
+      fs.writeFileSync(join(`${front}-work`, "run.json"), JSON.stringify({ pid: child.pid, started }));
+      const result = installerRun("uninstall");
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout;
+    };
+    assert.match(uninstall(start(join(base, "other.mjs")), Date.now()), /Left process \d+ alone/);
+    place(scripts);
+    fs.writeFileSync(join(scripts, "pull.mjs"), "console.log(1); setInterval(() => {}, 1000);");
+    const child = start(join(scripts, "pull.mjs"));
+    const started = Date.now();
+    await new Promise((done) => child.stdout.once("data", done));
+    assert.match(uninstall(child, started - 60_000), /Left process \d+ alone/);
+    const gone = new Promise((done) => child.once("exit", done));
+    const said = uninstall(child, started);
+    assert.match(said, /Ended the run/);
+    assert.match(said, /Still there: .*front\r?\n/);
+    await gone;
+    assert.equal(children[0].exitCode, null);
+    assert.ok(!fs.existsSync(scripts));
+    assert.ok(fs.existsSync(front));
+  } finally {
+    for (const child of children) child.kill();
+    fs.rmSync(base, { recursive: true, force: true, maxRetries: 5 });
+  }
 });
 
 test("the list written by seal is one that pull accepts", () => {

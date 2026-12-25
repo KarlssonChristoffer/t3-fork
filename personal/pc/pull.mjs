@@ -3,17 +3,18 @@
 // The remote folder is absolute, or relative to the home folder there, and holds <version>/ folders made by `t3-frontend.mjs seal`.
 // Each run leaves pc-status.json there: { time, installed, installedReady, ready, lists, error };
 // lists has the sha256 of the t3-build.json of each ready version.
-// <frontend folder>-work holds the half-fetched build and state.json. It is outside the folder the app serves.
+// installedReady means that the installed app can open its build now.
+// <frontend folder>-work holds the half-fetched build, state.json and run.json (the run going on now). It is outside
+// the folder the app serves. On Windows both must be under %LOCALAPPDATA%, where other accounts can't write.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
-import { createServer } from "node:net";
-import { constants, setPriority } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { constants, homedir, setPriority } from "node:os";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { createGunzip } from "node:zlib";
 import * as frontend from "./t3-frontend.mjs";
 
-const { SEAL, MAX_LIST_BYTES, isVersion, newestFirst, parseList, placeOf, holds, writeWhole } = frontend;
+const { SEAL, claim, discard, realPath, MAX_LIST_BYTES, isVersion, newestFirst, parseList, placeOf, holds, printable, writeWhole } = frontend;
 const CALL_MS = 60_000;
 const FETCH_MS = 15 * 60_000;
 const FULL_CHECK_MS = 24 * 60 * 60_000;
@@ -141,26 +142,23 @@ export async function unpack(stream, folder, wanted) {
   if (current || open.size > 0) throw new Error(`the transfer stopped with ${open.size + (current ? 1 : 0)} files to go`);
 }
 
-async function fetchBuild({ connect, folder, live, work, version, reserve }) {
+async function fetchBuild({ connect, folder, live, work, version, reserve, appRunning }) {
   const incoming = join(work, "incoming");
   const target = join(incoming, version);
   // What an interrupted run already fetched of this build is used; leftovers of others are not.
-  if (fs.existsSync(incoming))
-    for (const name of fs.readdirSync(incoming))
-      if (name !== version) fs.rmSync(join(incoming, name), { recursive: true, force: true });
+  for (const name of fs.existsSync(incoming) ? fs.readdirSync(incoming) : [])
+    if (name !== version && isVersion(name)) discard(join(incoming, name));
   const text = await remote(connect, `cat '${folder}/${version}/${SEAL}'`, { read: readText(MAX_LIST_BYTES) });
   const list = parseList(text, version);
+  frontend.requirePlausible(version);
   frontend.requireRoom(live, list);
+  // A list from an earlier attempt may have named other files.
+  if (fs.existsSync(join(target, SEAL)) && fs.readFileSync(join(target, SEAL), "utf8") !== text) discard(target);
   const missing = list.files.filter(
     (file) => !holds(placeOf(live, list, file.name), file) && !holds(join(target, file.name), file),
   );
   const bytes = missing.reduce((sum, { size }) => sum + size, 0);
   frontend.requireSpace(live, bytes, reserve);
-  // A list from an earlier attempt may have named other files.
-  if (fs.existsSync(join(target, SEAL)) && fs.readFileSync(join(target, SEAL), "utf8") !== text) {
-    fs.rmSync(target, { recursive: true });
-    return fetchBuild({ connect, folder, live, work, version, reserve });
-  }
   writeWhole(join(target, SEAL), text);
   if (missing.length > 0)
     await remote(
@@ -172,8 +170,9 @@ async function fetchBuild({ connect, folder, live, work, version, reserve }) {
         read: (stream) => unpack(stream.pipe(createGunzip()), target, missing),
       },
     );
-  frontend.add(target, live, { move: true });
-  fs.rmSync(incoming, { recursive: true, force: true });
+  frontend.add(target, live, { move: true, appRunning });
+  if (discard(target)) console.error(printable(`left alone, not ours: files in ${target}`));
+  frontend.removeEmpty(incoming);
   return { version, files: missing.length, bytes };
 }
 
@@ -188,31 +187,48 @@ function installedVersion(exe, state, readVersion) {
   Object.assign(state, { exeKey, installed });
 }
 
+/** The folder that nobody but the user can write to, and that this program is allowed in. */
+const homeBase = () => (process.platform === "win32" ? process.env.LOCALAPPDATA : homedir());
+
 /** One run. Returns the status that the build machine was given. */
-export async function pull({ connect, folder, live, exe, readVersion = frontend.appVersion, readStart = frontend.appStarted, reserve, now = Date.now }) {
+export async function pull({ connect, folder, live: asked, exe, readVersion = frontend.appVersion, readRunning = frontend.appRunning, reserve, now = Date.now, base = homeBase() }) {
   // Also keeps the folder name safe to put between quotes in the remote command.
   if (!/^\/?\w[\w./-]*$/.test(folder) || folder.split("/").includes("..")) throw new Error("not a plain remote folder");
-  if (!isAbsolute(live)) throw new Error("the frontend folder must be an absolute path");
-  live = resolve(live);
-  const work = join(dirname(live), `${basename(live)}-work`);
+  if (!isAbsolute(asked)) throw new Error("the frontend folder must be an absolute path");
+  if (!base || !frontend.isInside(realPath(asked), realPath(base))) throw new Error(`the frontend folder must be under ${base}`);
+  const live = claim(asked);
+  const work = claim(join(dirname(live), `${basename(live)}-work`));
+  const appRunning = () => readRunning(exe);
   const statePath = join(work, "state.json");
+  // Lets an uninstall end this run, and only this one.
+  writeWhole(join(work, "run.json"), JSON.stringify({ pid: process.pid, started: Math.round(Date.now() - process.uptime() * 1000) }));
+  try {
+    return await run({ connect, folder, live, work, statePath, exe, readVersion, appRunning, reserve, now });
+  } finally {
+    fs.rmSync(join(work, "run.json"), { force: true });
+  }
+}
+
+async function run({ connect, folder, live, work, statePath, exe, readVersion, appRunning, reserve, now }) {
   let state = {};
   try {
-    state = JSON.parse(fs.readFileSync(statePath, "utf8"));
+    state = JSON.parse(fs.readFileSync(statePath, "utf8")) ?? {};
   } catch {} // first run, or damaged: everything in it can be found again
+  for (const name of ["installed", "previous"]) if (!isVersion(state[name])) delete state[name];
+  if (!Array.isArray(state.offered)) state.offered = [];
   const errors = [];
   const attempt = async (action) => {
     try {
       return await action();
     } catch (error) {
-      errors.push(String(error.message ?? error).slice(0, 300));
+      errors.push(printable(error.message ?? error).slice(0, 300));
     }
   };
   const status = () => {
     const ready = frontend.readyBuilds(live);
     return {
       installed: state.installed ?? null,
-      installedReady: ready.includes(state.installed),
+      installedReady: ready.includes(state.installed) && frontend.hasPicker(live),
       ready,
       lists: Object.fromEntries(ready.map((version) => [version, frontend.listOf(live, version).hash])),
       error: errors[0] ?? null,
@@ -221,18 +237,24 @@ export async function pull({ connect, folder, live, exe, readVersion = frontend.
   const tell = `cat > '${folder}/pc-status.json.tmp' && mv '${folder}/pc-status.json.tmp' '${folder}/pc-status.json'`;
   const stamped = (value) => `${JSON.stringify({ time: new Date(now()).toISOString(), ...value })}\n`;
 
+  // Before anything else, so that the folder can be chosen in the app and says what it waits for.
+  await attempt(() => frontend.placePicker(live, appRunning));
   await attempt(() => {
     const full = !(now() - state.fullCheck < FULL_CHECK_MS) || now() < state.fullCheck;
     const problems = frontend.heal(live, full);
     if (full) state.fullCheck = now();
-    if (problems.length > 0) console.error(problems.join("\n"));
+    if (problems.length > 0) console.error(printable(problems.join("; ")));
   });
-  const tidy = () =>
-    attempt(() => {
-      // Read again: the app may have been updated during the transfer and have opened a build replaced by it.
-      installedVersion(exe, state, readVersion);
-      frontend.prune(live, state.installed, { previous: state.previous, appStarted: () => readStart(exe), now: now() });
+  const tidy = async () => {
+    // Read again: the app may have been updated during the transfer and have opened a build replaced by it.
+    // Without an answer, for one while the app is being installed, the last known version counts.
+    await attempt(() => installedVersion(exe, state, readVersion));
+    await attempt(() => {
+      const { installed, previous, offered } = state;
+      state.unknown = frontend.prune(live, installed, { previous, offered, appRunning }).unknown.slice(0, 20).map(printable);
+      for (const name of fs.readdirSync(work)) if (frontend.TEMPORARY.test(name)) fs.rmSync(join(work, name));
     });
+  };
   await tidy();
 
   const sent = status();
@@ -247,20 +269,20 @@ export async function pull({ connect, folder, live, exe, readVersion = frontend.
     const offered = new Map();
     for (const line of answer.split("\n")) {
       const [, hash, version] = /^([0-9a-f]{64}) [ *](.+)\/t3-build\.json$/.exec(line) ?? [];
-      if (isVersion(version)) offered.set(version, hash);
+      if (!isVersion(version)) continue;
+      // One impossible version must not stand in the way of the real newest.
+      await attempt(() => (frontend.requirePlausible(version), offered.set(version, hash)));
     }
-    const ready = sent.ready;
+    state.offered = [...offered.keys()];
     // The same version is built again after a change to our own code; its list then has another hash.
     const outdated = (version) => offered.has(version) && offered.get(version) !== sent.lists[version];
     const wanted = new Set();
     if (outdated(state.installed)) wanted.add(state.installed);
     const newest = [...offered.keys()].toSorted(newestFirst)[0];
-    // Older than what is here already: it would only be removed again.
-    const known = [state.installed, ready[0]].filter(isVersion);
-    if (newest && outdated(newest) && (ready.includes(newest) || known.every((version) => newestFirst(newest, version) < 0)))
-      wanted.add(newest);
+    // One older than the installed app is of no use to it. The newest offered one is always among those that prune keeps.
+    if (newest && outdated(newest) && (!isVersion(state.installed) || newestFirst(newest, state.installed) < 0)) wanted.add(newest);
     for (const version of wanted) {
-      const done = await attempt(() => fetchBuild({ connect, folder, live, work, version, reserve }));
+      const done = await attempt(() => fetchBuild({ connect, folder, live, work, version, reserve, appRunning }));
       if (done) fetched.push(done);
     }
     if (fetched.length > 0) await tidy();
@@ -275,29 +297,13 @@ export async function pull({ connect, folder, live, exe, readVersion = frontend.
   return { ...status(), fetched };
 }
 
-// Held by the running process itself, so it can't be left behind when that is killed.
-export function alone(live) {
-  const id = createHash("sha256").update(resolve(live).toLowerCase()).digest("hex").slice(0, 32);
-  const name = process.platform === "win32" ? `\\\\.\\pipe\\t3-frontend-${id}` : `\0t3-frontend-${id}`;
-  return new Promise((done, fail) => {
-    const server = createServer().unref();
-    server.once("error", (error) => (error.code === "EADDRINUSE" ? done(false) : fail(error)));
-    server.listen(name, () => done(true));
-  });
-}
-
-if (import.meta.main) {
-  const [host, folder, live, exe] = process.argv.slice(2);
-  try {
+if (import.meta.main)
+  await frontend.main(async () => {
+    const [host, folder, live, exe] = process.argv.slice(2);
     if (!exe) throw new Error("use: pull.mjs <ssh host> <remote folder> <frontend folder> <app exe>");
     setPriority(constants.priority.PRIORITY_BELOW_NORMAL);
-    if (await alone(live)) {
-      const { error, fetched } = await pull({ connect: sshTo(host), folder, live, exe });
-      for (const build of fetched) console.log(JSON.stringify(build));
-      if (error) throw new Error(error);
-    }
-  } catch (error) {
-    console.error(String(error.message ?? error));
-    process.exitCode = 1;
-  }
-}
+    if (!(await frontend.alone(live))) return []; // the run going on does the work
+    const { error, fetched } = await pull({ connect: sshTo(host), folder, live, exe });
+    if (error) throw new Error(error);
+    return fetched;
+  });

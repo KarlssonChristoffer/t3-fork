@@ -13,6 +13,31 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $files = 'pull.mjs', 't3-frontend.mjs', 'frontend-picker.html'
+$marker = '.t3-frontend'
+
+# Everything is under %LOCALAPPDATA%, where other accounts of this PC can't write, and only in folders of our own.
+function Assert-OurFolder([string]$Path) {
+  if ($Path -match '[%"*?<>|\r\n]' -or $Path -notmatch '^[A-Za-z]:\\[^:]+$') { throw "Not usable as a folder here: $Path" }
+  $full = [IO.Path]::GetFullPath($Path)
+  $base = [IO.Path]::GetFullPath($env:LOCALAPPDATA).TrimEnd('\')
+  if ($full -ne $Path -or -not $full.StartsWith("$base\", 'OrdinalIgnoreCase')) { throw "Must be a plain path under ${base}: $Path" }
+  for ($at = $full; $at.Length -gt $base.Length; $at = Split-Path -Parent $at) {
+    $item = Get-Item -LiteralPath $at -Force -ErrorAction SilentlyContinue
+    if ($item -and (-not $item.PSIsContainer -or $item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Not a plain folder: $at" }
+  }
+  if ((Test-Path -LiteralPath $full) -and -not (Test-Path -LiteralPath "$full\$marker" -PathType Leaf) -and (Get-ChildItem -LiteralPath $full -Force)) {
+    throw "$full has other files in it; choose a new or empty folder"
+  }
+}
+
+function Assert-Folders {
+  $all = $Scripts, $Frontend, "$Frontend-work"
+  $all | ForEach-Object { Assert-OurFolder $_ }
+  foreach ($one in $all) { foreach ($other in $all) {
+    if ("$one\".StartsWith("$other\", 'OrdinalIgnoreCase') -and $one -ne $other) { throw "$one is inside $other" }
+  } }
+  if ($Scripts -eq $Frontend -or $Scripts -eq "$Frontend-work") { throw 'Scripts and Frontend must be different folders' }
+}
 
 function Get-NodePath {
   $node = "$env:ProgramFiles\nodejs\node.exe"
@@ -26,10 +51,9 @@ function Get-TaskXml([string]$Node) {
   if ($SshHost -notmatch '^[A-Za-z0-9][\w.@-]*$') { throw 'Give -SshHost' }
   if ($RemoteFolder -notmatch '^/?\w[\w./-]*$') { throw 'Give -RemoteFolder, absolute or relative to the home folder there' }
   $values = @($Node, "$Scripts\pull.mjs", $SshHost, $RemoteFolder, $Frontend, $AppExe)
-  foreach ($value in $values) { if ($value -match '"|\\$') { throw "Not usable in a command line: $value" } }
-  foreach ($path in $Scripts, $Frontend, $AppExe) {
-    if (-not [IO.Path]::IsPathRooted($path)) { throw "Not an absolute path: $path" }
-  }
+  foreach ($value in $values) { if ($value -match '["%\r\n]|\\$') { throw "Not usable in a command line: $value" } }
+  Assert-Folders
+  if ($AppExe -notmatch '^[A-Za-z]:\\') { throw "Not an absolute path: $AppExe" }
   $quoted = ($values | ForEach-Object { '"' + $_ + '"' }) -join ' '
   $arguments = [Security.SecurityElement]::Escape("--headless $quoted")
   $conhost = [Security.SecurityElement]::Escape("$env:SystemRoot\System32\conhost.exe")
@@ -92,8 +116,20 @@ function Get-TaskXml([string]$Node) {
 "@
 }
 
+# Ending the task ends conhost but can leave the node it started. That one is found by the process number it
+# wrote down itself, and ended only if its start time and command line fit too.
 function Stop-Run {
-  Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+  if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName $TaskName }
+  $record = "$Frontend-work\run.json"
+  if (-not (Test-Path -LiteralPath "$Frontend-work\$marker") -or -not (Test-Path -LiteralPath $record)) { return }
+  try { $run = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json } catch { return }
+  $process = Get-CimInstance Win32_Process -Filter "ProcessId=$([int]$run.pid)"
+  if (-not $process) { return }
+  $started = ([DateTimeOffset]$process.CreationDate).ToUnixTimeMilliseconds()
+  $ours = $process.Name -eq 'node.exe' -and [Math]::Abs($started - [long]$run.started) -lt 5000 -and
+    "$($process.CommandLine)".IndexOf("$Scripts\pull.mjs", [StringComparison]::OrdinalIgnoreCase) -ge 0
+  if ($ours) { Stop-Process -Id $process.ProcessId -Force; "Ended the run that was going on (process $($process.ProcessId))" }
+  else { "Left process $($run.pid) alone: it is not the run that $record tells about" }
 }
 
 switch ($Action) {
@@ -103,21 +139,30 @@ switch ($Action) {
     if (-not (Test-Path -LiteralPath $AppExe)) { throw "The app is not at $AppExe" }
     Stop-Run
     New-Item -ItemType Directory -Force -Path $Scripts | Out-Null
+    Set-Content -LiteralPath "$Scripts\$marker" -Value 'Made by install-task.ps1' -Encoding ASCII
     foreach ($file in $files) { Copy-Item -LiteralPath "$PSScriptRoot\$file" -Destination $Scripts -Force }
     Register-ScheduledTask -TaskName $TaskName -Xml $xml -Force | Out-Null
     Start-ScheduledTask -TaskName $TaskName
     "Installed '$TaskName'. The first run has started."
-    "When it is done, choose View > Use Custom Frontend in the app and pick: $Frontend"
+    "In half a minute, choose View > Use Custom Frontend in the app and pick: $Frontend"
   }
   'uninstall' {
+    Assert-Folders
     Stop-Run
     if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
       Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+      "Removed the task '$TaskName'"
     }
-    foreach ($file in $files) { Remove-Item -LiteralPath "$Scripts\$file" -Force -ErrorAction SilentlyContinue }
-    if ((Test-Path -LiteralPath $Scripts) -and -not (Get-ChildItem -LiteralPath $Scripts -Force)) { Remove-Item -LiteralPath $Scripts }
-    "Removed '$TaskName' and its scripts. The builds are still in $Frontend, because the app may be using them."
-    "To remove those too: Restore Bundled Frontend in the app's View menu, then delete that folder and $Frontend-work"
+    if (Test-Path -LiteralPath "$Scripts\$marker") {
+      foreach ($file in $files + $marker) {
+        if (Test-Path -LiteralPath "$Scripts\$file") { Remove-Item -LiteralPath "$Scripts\$file" -Force }
+      }
+      if (-not (Get-ChildItem -LiteralPath $Scripts -Force)) { Remove-Item -LiteralPath $Scripts }
+    }
+    foreach ($folder in $Scripts, $Frontend, "$Frontend-work") {
+      if (Test-Path -LiteralPath $folder) { "Still there: $folder" }
+    }
+    "The builds are kept because the app may be using them. To remove them: choose Restore Bundled Frontend in the app's View menu, then delete those folders."
   }
   'status' {
     $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
@@ -131,6 +176,7 @@ switch ($Action) {
       $last = Get-Content -LiteralPath $state -Raw -Encoding UTF8 | ConvertFrom-Json
       "Last finished run: $($last.time)"
       $last.status | Format-List
+      if ($last.unknown) { "Not ours, left alone in ${Frontend}: $($last.unknown -join ', ')" }
     }
   }
 }
