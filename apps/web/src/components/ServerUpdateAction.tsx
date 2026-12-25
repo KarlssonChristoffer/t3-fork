@@ -36,6 +36,7 @@ import { serverEnvironment, updateOutdatedServer } from "~/state/server";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useServerConfigs } from "~/state/entities";
+import { prepareServerUpdate, serverRestartDenial } from "~/personal/restartGuard";
 import { useManagedPolicy } from "~/state/managedPolicy";
 import { environmentPresentations } from "~/state/presentation";
 import { ManagedControl } from "./ManagedPolicy";
@@ -163,7 +164,10 @@ export function useServerUpdate() {
     { quiet = false }: { readonly quiet?: boolean } = {},
   ): Promise<ServerUpdateOutcome> => {
     const { environmentId, serverLabel, selfUpdate, targetVersion } = target;
-    const denial = readUpdatesDenial(environmentId, m);
+    // Moving an up-to-date host to another track saves a setting and restarts nothing.
+    const denial =
+      readUpdatesDenial(environmentId, m) ??
+      (target.trackOnly === true ? undefined : await serverRestartDenial(environmentId));
     if (denial !== undefined) {
       if (!quiet) {
         toastManager.add({
@@ -180,6 +184,16 @@ export function useServerUpdate() {
     )
       return { status: "skipped" };
     pendingUpdateEnvironmentIds.add(environmentId);
+    const lateDenial = await prepareServerUpdate(target, quiet);
+    if (lateDenial !== undefined) {
+      pendingUpdateEnvironmentIds.delete(environmentId);
+      if (!quiet) {
+        toastManager.add(
+          serverUpdateErrorToast(m(msg`${{ serverLabel }} not updated`), lateDenial),
+        );
+      }
+      return { status: "failed", message: lateDenial };
+    }
     const result = await updateServer({
       environmentId,
       input: {
@@ -486,6 +500,11 @@ export function OutdatedServerUpdateAction({
   const gt = useGT();
   const update = useAtomCommand(updateOutdatedServer, { reportFailure: false });
   const handleUpdate = async () => {
+    const denial = await serverRestartDenial(environmentId);
+    if (denial !== undefined) {
+      toastManager.add(serverUpdateErrorToast(m(msg`${{ serverLabel }} not updated`), denial));
+      return;
+    }
     if (pendingUpdateEnvironmentIds.has(environmentId)) return;
     pendingUpdateEnvironmentIds.add(environmentId);
     const result = await update({

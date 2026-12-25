@@ -17,6 +17,8 @@ const testState = vi.hoisted(() => ({
   clipboard: vi.fn(),
   sessionAtom: null as unknown,
   serverVersions: new Map<string, string>(),
+  restartDenial: vi.fn(async (): Promise<string | undefined> => undefined),
+  prepare: vi.fn(async (): Promise<string | undefined> => undefined),
 }));
 
 vi.mock(import("~/hooks/useCopyToClipboard"), async (original) => ({
@@ -48,6 +50,11 @@ vi.mock(import("~/state/entities"), async (original) => ({
         { environment: { serverVersion } },
       ]),
     )) as never,
+}));
+vi.mock(import("~/personal/restartGuard"), async (original) => ({
+  ...(await original()),
+  serverRestartDenial: testState.restartDenial,
+  prepareServerUpdate: testState.prepare,
 }));
 vi.mock(import("~/state/use-atom-command"), async (original) => ({
   ...(await original()),
@@ -165,6 +172,18 @@ describe("ServerUpdateAction", () => {
 
       expect(testState.updateServer).toHaveBeenCalledTimes(allowed ? 1 : 0);
     },
+  );
+});
+
+it("never restarts a server that may have work", async () => {
+  using _state = setup();
+  testState.restartDenial.mockResolvedValueOnce("Work is running");
+  await using screen = await renderAction();
+  await click(screen, "Update");
+
+  expect(testState.updateServer).not.toHaveBeenCalled();
+  expect(testState.toast).toHaveBeenCalledWith(
+    expect.objectContaining({ description: "Work is running" }),
   );
 });
 

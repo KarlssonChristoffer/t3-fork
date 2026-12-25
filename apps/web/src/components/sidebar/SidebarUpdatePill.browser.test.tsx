@@ -49,6 +49,15 @@ vi.mock("../../state/environments", async (importOriginal) => ({
   usePullRequestsSupported: () => true,
   useIssuesSupported: () => true,
 }));
+// These cover upstream's button; personal/sidebarUpdate.browser.test.tsx covers ours.
+vi.mock(import("../../personal/sidebarUpdate"), async (original) => ({
+  ...(await original()),
+  thisAppOnly: (everything) => everything,
+}));
+vi.mock(import("../../personal/restartGuard"), async (original) => ({
+  ...(await original()),
+  mayInstall: async () => true,
+}));
 vi.mock("./useUpdateEverything", async () => {
   const { useSyncExternalStore } = await import("react");
   return {

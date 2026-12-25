@@ -12,6 +12,7 @@ import { useState } from "react";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { formatFixed } from "../../lib/formatBytes";
+import { serverRestartDenial } from "../../personal/restartGuard";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
@@ -111,6 +112,15 @@ function ReclaimRow({
   const amount = formatGiB(status.reclaimableBytes);
   const start = async () => {
     setConfirming(false);
+    const denial = await serverRestartDenial(environmentId);
+    if (denial !== undefined) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not reclaim space on ${{ environment: label }}`,
+        description: denial,
+      });
+      return;
+    }
     setRequested(true);
     const result = await reclaim({ environmentId, input: {} });
     if (result._tag === "Success") {

@@ -204,12 +204,24 @@ function copyText(target: HTMLElement, onCopied: () => void, onBlocked: (hint: s
   clipboard.writeText(target.textContent ?? "").then(onCopied, fallback);
 }
 
+/** This page cannot see agents. Kept in this file: the page may not import what just failed to start. */
+function refuseInstall(note: HTMLParagraphElement, announce: (text: string) => void): undefined {
+  note.textContent =
+    "This page cannot see whether agents are working, so it will not restart the app. Try Reload first.";
+  note.hidden = false;
+  announce(note.textContent);
+}
+
 function mountUpdateButton(
   bridge: DesktopBridge,
   button: HTMLButtonElement,
   note: HTMLParagraphElement,
   announce: (text: string) => void,
 ) {
+  // From our own folder a version needs our own UI, and this page cannot ask whether that is there.
+  if (Array.from(document.childNodes).some((node) => node.nodeValue?.startsWith(" t3-build "))) {
+    return;
+  }
   let action: ReturnType<typeof updateActionFor> = null;
   const render = (state: DesktopUpdateState) => {
     action = updateActionFor(state);
@@ -235,7 +247,7 @@ function mountUpdateButton(
   button.addEventListener("click", () => {
     const run =
       action?.kind === "install"
-        ? bridge.installUpdate()
+        ? refuseInstall(note, announce)
         : action?.kind === "download"
           ? bridge.downloadUpdate()
           : undefined;

@@ -42,6 +42,7 @@ import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
 import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
 import { SidebarHostPressureWarning } from "./SidebarHostPressureWarning";
 import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
+import { PersonalBuildMark } from "../../personal/sidebarUpdate";
 import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUpdatePill";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { observeResize } from "~/lib/observeResize";
@@ -354,6 +355,7 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter({
       </div>
       <div className={cn(isElectron && "drag-region")}>
         <SidebarUtilityMenu />
+        <PersonalBuildMark />
       </div>
     </SidebarFooter>
   );
