@@ -49,6 +49,7 @@ import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
 import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
 import { SidebarHostPressureWarning } from "./SidebarHostPressureWarning";
 import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
+import { CountersignNotice } from "../../personal/countersign";
 import { PersonalBuildMark } from "../../personal/sidebarUpdate";
 import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUpdatePill";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
@@ -362,6 +363,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
           />
         </>
       )}
+      <CountersignNotice />
       <SidebarThreadUndoNotice />
       <SidebarHostPressureWarning />
       <SidebarUpdatePill />
