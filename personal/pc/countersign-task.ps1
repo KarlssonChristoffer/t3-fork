@@ -23,7 +23,7 @@ switch ($Action) {
       if (-not (Test-Path -LiteralPath "$folder\.t3-frontend")) { throw "$folder is missing: run install-task.ps1 first" }
     }
     if (-not $Machines) { throw 'Give the machines, such as: Pi=clanker' }
-    foreach ($machine in $Machines) { if ($machine -notmatch '^[A-Za-z0-9][\w.-]*=[A-Za-z0-9][\w.@-]*$') { throw "Not a name and an ssh host: $machine" } }
+    foreach ($machine in $Machines) { if ($machine -notmatch '^[A-Za-z0-9][\w.-]{0,30}=[A-Za-z0-9][\w.@-]*$') { throw "Not a name and an ssh host: $machine" } }
     $node = "$env:ProgramFiles\nodejs\node.exe"
     if (-not (Test-Path -LiteralPath $node)) { throw "Node is not at $node" }
     if ($task) { Stop-ScheduledTask -TaskName $name -TaskPath '\' }

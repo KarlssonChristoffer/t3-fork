@@ -4,8 +4,9 @@
 // said and `seen` when; both are null before its first answer. An old `seen` means that it, or this program, is out of reach.
 //
 // The ssh hosts are the agents' ordinary login, never the admin user's: that key asks the user in 1Password.
-// The ordinary login can't read which jobs are answered, so `review` there lists those too. But every answer leaves a
-// readable result with the job's fingerprint, the first 16 letters of its seal. A job counts until its result is there.
+// `review` can't be asked there: it only knows for the admin user which jobs are answered. But every answer leaves a result,
+// whose name starts with the moment of the answer. A job waits when no result with its name is newer than its folder, so one
+// that is running still counts.
 //
 // One connection for each machine stays open and is asked again and again, as every login is a line in that machine's log.
 // Ends by itself when this file is changed or removed.
@@ -18,26 +19,28 @@ import { sshTo } from "./pull.mjs";
 import { printable, writeWhole } from "./t3-frontend.mjs";
 
 const ROUND_MS = 30_000;
-const ANSWER_MS = 25_000; // `review` gives itself up to 12 seconds for its list
+const ANSWER_MS = 20_000;
 const MAX_ANSWER = 5_000_000;
-const RESULTS = "/var/lib/handover/results";
+const BASE = "/var/lib/handover";
 
-/** Answers each line it is sent, and ends with the connection. */
-export const remoteCommand = (results = RESULTS) =>
-  `while read -r _; do review --list 80 24 </dev/null 2>/dev/null || echo; ` +
-  `cat '${results}'/*.txt 2>/dev/null | grep -a '^fingerprint: ' | cut -c1-29; echo end || exit; done`;
+/** Answers each line it is sent, and ends with the connection. Names with a dot in front are still being copied. */
+export const remoteCommand = (base = BASE) =>
+  `cd '${base}' && while read -r _; do ` +
+  `find inbox -mindepth 1 -maxdepth 1 ! -name '.*' -printf 'job %TY%Tm%Td-%TH%TM%TS %f\\n' && ` +
+  `find results -name '*.txt' -printf 'done %f\\n' && echo complete; echo end || exit; done`;
 
-/** How many jobs wait, from one answer: the list in one line of JSON, then the fingerprints of the answered ones. */
-export function countWaiting([list, ...results]) {
-  const { jobs, refused = [], later = [] } = JSON.parse(list);
-  if (![jobs, refused, later].every(Array.isArray)) throw new Error("not a list of jobs");
-  const answered = new Set(results.map((line) => line.slice("fingerprint: ".length)));
-  const open = jobs.filter(({ seal }) => {
-    if (!/^[0-9a-f]{64}$/.test(seal)) throw new Error("a job without a seal");
-    return !answered.has(seal.slice(0, 16));
-  });
-  // Jobs that can't be shown need a look too; `review` counts them in the line it prints at login.
-  return open.length + refused.length + later.length;
+/** How many jobs wait, from one answer. Both times are the machine's own, written so that they sort as text. */
+export function countWaiting(lines) {
+  if (lines.at(-1) !== "complete") throw new Error("not a whole answer");
+  const answered = new Map();
+  for (const line of lines) {
+    const [, at, name] = /^done (\d{8}-\d{6})-(.+)\.txt$/.exec(line) ?? [];
+    if (at > (answered.get(name) ?? "")) answered.set(name, at);
+  }
+  return lines.filter((line) => {
+    const [, at, name] = /^job (\d{8}-\d{6})\S* (.+)$/.exec(line) ?? [];
+    return at !== undefined && at > (answered.get(name) ?? "");
+  }).length;
 }
 
 /** A machine whose `ask` gives the number of waiting jobs, or null. It connects again when the last connection broke. */

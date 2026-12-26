@@ -4,7 +4,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 import "~/index.css";
-import { render } from "../../test/render";
+import { fakeTimers, render } from "../../test/render";
 import { APP_VERSION } from "../branding";
 import { SidebarChromeFooter } from "../components/sidebar/SidebarChrome";
 import { SidebarProvider } from "../components/ui/sidebar";
@@ -19,7 +19,7 @@ const machine = (name: string, waiting: number | null, seen: string | null) => (
 
 /** The sidebar's foot in a page from our own folder, where `answer` is the file with the numbers. */
 async function footer(answer: () => Response) {
-  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"], now: NOW });
+  const timers = fakeTimers({ now: NOW });
   const mark = document.appendChild(document.createComment(` t3-build ${APP_VERSION} `));
   const fetched = vi.spyOn(globalThis, "fetch").mockImplementation(async () => answer());
   const screen = await render(
@@ -34,7 +34,7 @@ async function footer(answer: () => Response) {
       await screen[Symbol.asyncDispose]();
       mark.remove();
       fetched.mockRestore();
-      vi.useRealTimers();
+      timers[Symbol.dispose]();
     },
   };
 }
@@ -71,6 +71,6 @@ it.each([
   await using _screen = await footer(() => current());
   await expect.element(notice()).toHaveAccessibleName("Countersign: 1 job on Pi");
   current = answer;
-  vi.advanceTimersByTime(15_000);
+  await vi.advanceTimersByTimeAsync(15_000);
   await expect.element(notice()).not.toBeInTheDocument();
 });
