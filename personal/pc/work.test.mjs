@@ -1,0 +1,97 @@
+// node --test personal/pc/
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import { look, parsePlaytest, parseProjects } from "./work.mjs";
+
+const root = fs.mkdtempSync(join(tmpdir(), "t3-work-"));
+after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+const written = () => JSON.parse(fs.readFileSync(join(root, "work.json"), "utf8")).projects;
+
+const NOTES = `# Play this
+
+Start: \`X:\\game\\play.cmd\`.
+
+## New
+
+### \`rain/all\`
+
+It rains.
+
+- **Try:** a storm
+
+### Older things
+
+From before.
+
+## Known to be wrong
+
+- Flashing
+
+## Left out
+
+- \`main\` stays out: clashes in a.c
+`;
+
+test("the playtest's list is read, whatever the line endings", () => {
+  const read = parsePlaytest(NOTES);
+  assert.deepEqual(read, {
+    parts: [
+      { branch: "rain/all", title: "`rain/all`", text: "It rains.\n\n- **Try:** a storm" },
+      { branch: null, title: "Older things", text: "From before." },
+    ],
+    leftOut: [{ branch: "main", why: "clashes in a.c" }],
+  });
+  assert.deepEqual(parsePlaytest(NOTES.replaceAll("\n", "\r\n")), read);
+  assert.deepEqual(parsePlaytest("# Something else\n"), { parts: [], leftOut: [] });
+});
+
+test("branches are read every five minutes, the playtest each round, and a failure keeps what was known", async () => {
+  const game = join(root, "game");
+  fs.mkdirSync(game);
+  fs.writeFileSync(join(game, "PLAYTEST.md"), NOTES);
+  const projects = parseProjects([`Game=${game}`]);
+  let reads = 0;
+  let broken = false;
+  const read = async (folder) => {
+    reads++;
+    if (broken) throw new Error("no git");
+    return {
+      folder,
+      playtest: game,
+      branches: [{ name: "rain/all" }],
+      finished: [],
+      worktrees: 1,
+      old: 0,
+      notes: [],
+    };
+  };
+  const at = Date.parse("2026-06-01T12:00:00Z");
+  await look(projects, root, read, () => at);
+  fs.writeFileSync(join(game, "PLAYTEST.md"), NOTES.replace("rain/all", "snow/all"));
+  await look(projects, root, read, () => at + 30_000);
+  assert.equal(reads, 1);
+  assert.equal(written()[0].playtest.parts[0].branch, "snow/all");
+  broken = true;
+  await look(projects, root, read, () => at + 300_000);
+  assert.equal(reads, 2);
+  assert.equal(written()[0].seen, "2026-06-01T12:00:00.000Z");
+  assert.equal(written()[0].branches[0].name, "rain/all");
+});
+
+test("a project that was never read says so", async () => {
+  await look(
+    parseProjects(["Gone=X:\\gone"]),
+    root,
+    async () => Promise.reject(new Error("no")),
+    () => 0,
+  );
+  assert.deepEqual(
+    [written()[0].name, written()[0].seen, written()[0].playtest],
+    ["Gone", null, null],
+  );
+  assert.throws(() => parseProjects(["Gone"]));
+  assert.throws(() => parseProjects([]));
+});

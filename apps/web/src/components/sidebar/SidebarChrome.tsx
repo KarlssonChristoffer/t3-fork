@@ -50,6 +50,7 @@ import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
 import { SidebarHostPressureWarning } from "./SidebarHostPressureWarning";
 import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
 import { CountersignNotice } from "../../personal/countersign";
+import { WorkViewButton } from "../../personal/workView";
 import { PersonalBuildMark } from "../../personal/sidebarUpdate";
 import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUpdatePill";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
@@ -363,6 +364,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
           />
         </>
       )}
+      <WorkViewButton />
       <CountersignNotice />
       <SidebarThreadUndoNotice />
       <SidebarHostPressureWarning />
