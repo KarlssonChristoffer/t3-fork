@@ -16,6 +16,7 @@ import {
 } from "../state/entities";
 import { useConnectedEnvironmentIds } from "../state/environments";
 import { makeThreadFixture } from "../test-fixtures";
+import { useThreadPopoutStore } from "../threadPopoutStore";
 import { useThreadSelectionStore } from "../threadSelectionStore";
 
 // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- a thread in the list needs a connected server
@@ -213,5 +214,22 @@ it("says so and opens nothing when several threads are dragged out", async () =>
     expect.element(page.getByText("Only one thread fits in a window")).toBeInTheDocument(),
   );
   expect(getScreenDetails).not.toHaveBeenCalled();
+  expect(open).not.toHaveBeenCalled();
+});
+
+it("moves the window a thread already has, and keeps its size", async () => {
+  using stack = desktop();
+  const view = { innerWidth: 900, innerHeight: 700, moveTo: vi.fn(), resizeTo: vi.fn() };
+  const before = useThreadPopoutStore.getState();
+  stack.defer(() => useThreadPopoutStore.setState(before, true));
+  await using _screen = await openSidebar(true);
+  await act(() => {
+    useThreadPopoutStore.setState({
+      popouts: [{ key: scopedThreadKey(threadRef), threadRef, window: view } as never],
+    });
+  });
+  await dragTo(-300, 100);
+  await expect.poll(() => view.moveTo.mock.calls).toEqual([[-300 + 1000 - 160, 100 + 500 - 16]]);
+  expect(view.resizeTo.mock.calls).toEqual([[900, 700]]);
   expect(open).not.toHaveBeenCalled();
 });

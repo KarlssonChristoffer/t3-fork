@@ -253,6 +253,14 @@ function stylesLoaded(child: Document): Promise<unknown> {
   );
 }
 
+function movePopout(view: Window | undefined, at: { readonly x: number; readonly y: number }) {
+  if (!view) return;
+  const { innerWidth, innerHeight } = view;
+  view.moveTo(Math.round(at.x), Math.round(at.y));
+  // On Windows, Electron adds the invisible frame to the size on every move.
+  view.resizeTo(innerWidth, innerHeight);
+}
+
 const opening = new Set<string>();
 // One entry for each open that is still waiting. `closeAllThreadPopouts` calls them.
 const cancelPendingOpens = new Set<() => void>();
@@ -273,7 +281,7 @@ export async function openThreadPopout(
    */
   at?: { readonly x: number; readonly y: number },
 ): Promise<boolean> {
-  if (at) findThreadPopout(threadRef)?.window.moveTo(Math.round(at.x), Math.round(at.y));
+  if (at) movePopout(findThreadPopout(threadRef)?.window, at);
   if (revealThreadPopout(threadRef)) return true;
   const key = scopedThreadKey(threadRef);
   // A second request for the same thread can arrive while the first one waits.
