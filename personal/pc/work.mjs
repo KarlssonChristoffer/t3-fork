@@ -4,7 +4,7 @@
 // `seen` is when the branches were last read, and null before the first time. An old one means that something is wrong.
 //
 // The branches are read by devkit's catchup.py, which only looks (its git fetch aside). That takes a while, so it is done every
-// five minutes and at low priority. The list of what is new to play is one file, and is read each round.
+// ten minutes and at low priority. The list of what is new to play is one file, and is read each round.
 // Ends by itself when this file is changed or removed.
 import { execFile } from "node:child_process";
 import * as fs from "node:fs";
@@ -15,7 +15,7 @@ import { promisify } from "node:util";
 import { printable, writeWhole } from "./t3-frontend.mjs";
 
 const ROUND_MS = 30_000;
-const BRANCHES_MS = 5 * 60_000;
+const BRANCHES_MS = 10 * 60_000;
 const ANSWER_MS = 4 * 60_000;
 
 /** PLAYTEST.md, as devkit's playtest.py writes it: a part for each `###` under "New", and a line for each branch that stays out. */

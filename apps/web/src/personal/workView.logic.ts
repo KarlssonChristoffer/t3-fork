@@ -4,8 +4,8 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import { threadWork } from "./work";
 
 const FORGOTTEN_MS = 4 * 24 * 60 * 60_000;
-// The program on this computer reads the branches every five minutes.
-const TOO_OLD_MS = 20 * 60_000;
+// The program on this computer reads the branches every ten minutes.
+const TOO_OLD_MS = 35 * 60_000;
 
 export interface Branch {
   readonly name: string;
@@ -113,6 +113,14 @@ export function knownThread<T extends Thread>(
   );
 }
 
+/** Whether a message is about this branch. The search also finds its words apart, or a longer name. */
+export function mentions(text: string, name: string): boolean {
+  // A name like "cloud" is an ordinary word.
+  if (!/[/_-]/.test(name)) return false;
+  const exact = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![\\w/-])(origin/)?${exact}(-playtest)?(?![\\w/-])`, "i").test(text);
+}
+
 /** `searched` is false while the thread is still being looked for. The rank puts what the user can act on first. */
 export function statusOf(
   branch: Branch,
@@ -152,7 +160,7 @@ export function factsOf(branch: Branch): string[] {
 export function splitPart({ title, text }: Part): { readonly line: string; readonly body: string } {
   const [first = "", ...rest] = text.split("\n");
   // Some agents start with a plain line that sums it up, others go straight to the list.
-  const plain = first !== "" && !/^[-*#>]/.test(first);
+  const plain = first !== "" && (!/^[-*#>]/.test(first) || /^\*\*[^*]+\*\*$/.test(first));
   const line = (first || title).replace(/\*\*|`/g, "").replace(/^[-*#>\s]*(New:\s*)?/i, "");
   return { line, body: (plain ? rest.join("\n") : text).trim() };
 }

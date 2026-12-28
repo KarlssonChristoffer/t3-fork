@@ -47,9 +47,10 @@ switch ($Action) {
     # A run from before ends when it sees a new date on its own file.
     (Get-Item -LiteralPath $program).LastWriteTime = Get-Date
     if (Test-Path -LiteralPath $numbers) { Remove-Item -LiteralPath $numbers }
+    $words = ($first + $Places | ForEach-Object { '"' + $_ + '"' }) -join ' '
     # conhost --headless gives node a console without a window.
     $run = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\conhost.exe" -WorkingDirectory $scripts `
-      -Argument "--headless `"$node`" `"$program`" `"$frontend`" $(($first + $Places | ForEach-Object { "`"$_`"" }) -join ' ')"
+      -Argument "--headless `"$node`" `"$program`" `"$frontend`" $words"
     $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
     # Every ten minutes too: it does nothing while the program runs, and starts it again if it ended.
     $when = (New-ScheduledTaskTrigger -AtLogOn -User $user),
@@ -60,7 +61,7 @@ switch ($Action) {
     Start-ScheduledTask -TaskName $name -TaskPath '\'
     $until = (Get-Date).AddSeconds($about.Wait)
     while (-not (Test-Path -LiteralPath $numbers) -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 500 }
-    if (Test-Path -LiteralPath $numbers) { "Installed '$name'. First answer:"; (Get-Content -LiteralPath $numbers -Raw -Encoding UTF8).Substring(0, 60) }
+    if (Test-Path -LiteralPath $numbers) { "Installed '$name'. First answer:"; (Get-Content -LiteralPath $numbers -Raw -Encoding UTF8) -replace '(?s)^(.{300}).*', '$1...' }
     else { "Installed '$name', but it has written nothing after $($about.Wait) seconds" }
   }
   'uninstall' {

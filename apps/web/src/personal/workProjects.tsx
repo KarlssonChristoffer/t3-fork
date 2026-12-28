@@ -37,6 +37,7 @@ import {
   factsOf,
   isOld,
   knownThread,
+  mentions,
   ownBranch,
   type Part,
   playtestState,
@@ -49,6 +50,7 @@ import {
 
 const PLAY_ACTION = "play-latest";
 const PLAY_TERMINAL = "play-latest";
+const SEARCH_LIMIT = 25;
 const SEARCH_MS = 10_000;
 const KEEP_FOUND_MS = 10 * 60_000;
 const PARTS_SHOWN = 6;
@@ -72,7 +74,7 @@ const mentionsAtom = Atom.family((key: string) =>
           appAtomRegistry,
           orchestrationEnvironment.threadSearch({
             environmentId,
-            input: { query: name, limit: 10 },
+            input: { query: name, limit: SEARCH_LIMIT },
           }),
           {
             signal: AbortSignal.any([stop.signal, AbortSignal.timeout(SEARCH_MS)]),
@@ -84,7 +86,7 @@ const mentionsAtom = Atom.family((key: string) =>
         const threads =
           answer._tag === "Success"
             ? answer.value.matches
-                .filter((match) => match.projectId === projectId)
+                .filter((match) => match.projectId === projectId && mentions(match.snippet, name))
                 .map((match) => match.threadId)
             : [];
         found = new Map(found).set(name, threads);
@@ -137,7 +139,7 @@ function WorkProject({ project, onLeave }: { project: Project; onLeave: () => vo
       ),
     ]),
   ).toSorted();
-  const mentions = useAtomValue(
+  const found = useAtomValue(
     home && unknown.length > 0
       ? mentionsAtom(
           JSON.stringify({ environmentId: home.environmentId, projectId: home.id, names: unknown }),
@@ -147,7 +149,7 @@ function WorkProject({ project, onLeave }: { project: Project; onLeave: () => vo
   const threadOf: ThreadOf = (name, pull = null) => {
     const known = knownThread(name, pull, threads);
     if (known) return known;
-    for (const id of mentions.get(name) ?? []) {
+    for (const id of found.get(name) ?? []) {
       const thread = threads.find((one) => one.id === id);
       if (thread) return thread;
     }
@@ -172,7 +174,7 @@ function WorkProject({ project, onLeave }: { project: Project; onLeave: () => vo
   const rows = active
     .map((branch) => {
       const thread = threadOf(branch.name, branch.pull?.number ?? null);
-      const searched = home === undefined || mentions.has(branch.name);
+      const searched = home === undefined || found.has(branch.name);
       return { branch, thread, status: statusOf(branch, thread, searched, now) };
     })
     .toSorted((a, b) => a.status.rank - b.status.rank || b.branch.when - a.branch.when);
@@ -438,7 +440,9 @@ function Rest({ finished, rest }: Pick<Project, "finished"> & { rest: ReadonlyAr
   if (finished.length === 0 && rest.length === 0) return null;
   const said = [
     ...(finished.length > 0 ? [`${finished.length} finished, can be removed`] : []),
-    ...(rest.length > 0 ? [`${rest.length} more branches`] : []),
+    ...(rest.length > 0
+      ? [`${rest.length} more ${rest.length === 1 ? "branch" : "branches"}`]
+      : []),
   ].join(" · ");
   return (
     <Collapsible>

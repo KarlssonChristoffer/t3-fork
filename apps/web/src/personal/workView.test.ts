@@ -4,6 +4,7 @@ import {
   type Branch,
   factsOf,
   knownThread,
+  mentions,
   playtestState,
   readProjects,
   samePlace,
@@ -119,10 +120,24 @@ it("knows a part by the branch it was copied from", () => {
   expect(playtestState(branch({ name: "feat/f" }), parts)).toBe("absent");
 });
 
+it.each([
+  ["pushed on `feat/fog`.", true],
+  ["origin/feat/fog-playtest is up", true],
+  ["feat/fog-lamps and x/feat/fog", false],
+  ["the feat was fog", false],
+])("tells a branch from words like it: %s", (text, about) => {
+  expect(mentions(text, "feat/fog")).toBe(about);
+  expect(mentions("in the cloud", "cloud")).toBe(false);
+});
+
 it("takes a part's first line as its name", () => {
   expect(splitPart({ branch: null, title: "`a`", text: "Fog\n\n- **Try:** it" })).toEqual({
     line: "Fog",
     body: "- **Try:** it",
+  });
+  expect(splitPart({ branch: null, title: "`a`", text: "**Fog**\n\n- it" })).toEqual({
+    line: "Fog",
+    body: "- it",
   });
   expect(splitPart({ branch: null, title: "`a`", text: "- **New:** fog.\n- **Try:** it" })).toEqual(
     { line: "fog.", body: "- **New:** fog.\n- **Try:** it" },
