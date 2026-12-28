@@ -48,7 +48,7 @@ test("the playtest's list is read, whatever the line endings", () => {
   assert.deepEqual(parsePlaytest("# Something else\n"), { parts: [], leftOut: [] });
 });
 
-test("branches are read every five minutes, the playtest each round, and a failure keeps what was known", async () => {
+test("branches are read every ten minutes, the playtest each round, and a failure keeps what was known", async () => {
   const game = join(root, "game");
   fs.mkdirSync(game);
   fs.writeFileSync(join(game, "PLAYTEST.md"), NOTES);
@@ -75,7 +75,7 @@ test("branches are read every five minutes, the playtest each round, and a failu
   assert.equal(reads, 1);
   assert.equal(written()[0].playtest.parts[0].branch, "snow/all");
   broken = true;
-  await look(projects, root, read, () => at + 300_000);
+  await look(projects, root, read, () => at + 600_000);
   assert.equal(reads, 2);
   assert.equal(written()[0].seen, "2026-06-01T12:00:00.000Z");
   assert.equal(written()[0].branches[0].name, "rain/all");
