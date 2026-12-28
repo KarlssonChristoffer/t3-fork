@@ -3,6 +3,9 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   type Branch,
   factsOf,
+  hasNewParts,
+  type Project,
+  seenParts,
   freeFolders,
   knownThread,
   mentions,
@@ -119,6 +122,7 @@ it("offers no folder that an open thread uses", () => {
     folder: `E:/${name}`,
     branch: name,
     changed: 0,
+    ignored: [],
   }));
   const threads = [
     thread({ branch: "a" }),
@@ -160,6 +164,18 @@ it.each([
 ])("tells a branch from words like it: %s", (text, about) => {
   expect(mentions(text, "feat/fog")).toBe(about);
   expect(mentions("in the cloud", "cloud")).toBe(false);
+});
+
+it("calls a part new when it came or changed, not when one left", () => {
+  const playing = (...texts: string[]) =>
+    ({
+      playtest: { parts: texts.map((text, at) => ({ branch: null, title: `${at}`, text })) },
+    }) as unknown as Project;
+  const seen = seenParts(playing("fog", "rain"));
+  expect(hasNewParts(playing("fog"), seen)).toBe(false);
+  expect(hasNewParts(playing("fog", "more rain"), seen)).toBe(true);
+  expect(hasNewParts(playing("fog"), undefined)).toBe(true);
+  expect(hasNewParts(playing(), undefined)).toBe(false);
 });
 
 it("takes a part's first line as its name", () => {

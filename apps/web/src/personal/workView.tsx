@@ -21,7 +21,7 @@ import { useLocalStorage } from "../hooks/useLocalStorage";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { environmentProjects, projectEnvironment } from "../state/projects";
-import { playSignature, type Project, readProjects } from "./workView.logic";
+import { hasNewParts, type Project, readProjects, seenParts } from "./workView.logic";
 
 const FILE = "~/.t3-work/work.json";
 const ASK_AGAIN_MS = 30_000;
@@ -75,14 +75,11 @@ export function WorkViewButton() {
   const [open, setOpen] = useState(false);
   const [seen, setSeen] = useLocalStorage(SEEN_KEY, {}, Seen);
   if (projects.length === 0) return null;
-  const fresh = projects.some((one) => {
-    const signature = playSignature(one);
-    return signature !== "" && signature !== seen[one.name];
-  });
+  const fresh = projects.some((one) => hasNewParts(one, seen[one.name]));
   const change = (next: boolean) => {
     setOpen(next);
     // Also on closing: something new can arrive while it is open.
-    setSeen(Object.fromEntries(projects.map((one) => [one.name, playSignature(one)])));
+    setSeen(Object.fromEntries(projects.map((one) => [one.name, seenParts(one)])));
   };
   const label = fresh ? "Work: something new to play" : "Work";
   return (

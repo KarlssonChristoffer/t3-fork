@@ -51,12 +51,15 @@ export interface Project {
     readonly folder: string;
     readonly branch: string;
     readonly changed: number;
+    /** Files git ignores that would go with the folder, or null when they can't be read. */
+    readonly ignored: ReadonlyArray<string> | null;
   }>;
   /** Folders whose work is on no branch in the list. */
   readonly unsaved: ReadonlyArray<{
     readonly folder: string;
     readonly branch: string;
     readonly changed: number | null;
+    readonly common: boolean;
     readonly commits: number;
   }>;
   readonly playtest: {
@@ -234,9 +237,17 @@ export function splitPart({ title, text }: Part): { readonly line: string; reado
   return { line, body: (plain ? rest.join("\n") : text).trim() };
 }
 
-/** Changes when there is something new to play. */
-export const playSignature = ({ playtest }: Project) =>
-  playtest ? playtest.parts.map(({ title, text }) => `${title}:${text.length}`).join("|") : "";
+const partKeys = ({ playtest }: Project) =>
+  (playtest?.parts ?? []).map(({ title, text }) => `${title}:${text.length}`);
+
+/** What the user has seen of a project's playtest, to be kept. */
+export const seenParts = (project: Project) => partKeys(project).join("\n");
+
+/** Whether a part came or changed since. One that left is nothing new. */
+export function hasNewParts(project: Project, seen: string | undefined): boolean {
+  const known = new Set(seen?.split("\n"));
+  return partKeys(project).some((key) => !known.has(key));
+}
 
 export const samePlace = (a: string, b: string) => {
   const plain = (path: string) => path.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();

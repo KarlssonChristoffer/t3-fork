@@ -54,12 +54,15 @@ const branch = {
 const project = {
   name: "Game",
   folder: "/workspace/render",
-  seen: "2026-12-28T12:00:00Z",
+  seen: "2999-01-01T00:00:00Z",
   failed: false,
   old: 3,
   notes: [],
   branches: [branch, { ...branch, name: "feat/part", partOf: "feat/fog" }],
-  finished: [{ folder: "/workspace/old", branch: "feat/old", changed: 0 }],
+  finished: [
+    { folder: "/workspace/old", branch: "feat/old", changed: 0, ignored: [] },
+    { folder: "/workspace/keys", branch: "feat/keys", changed: 0, ignored: [".env"] },
+  ],
   unsaved: [],
   playtest: {
     parts: [
@@ -126,7 +129,7 @@ it("shows what is new to play and its branch, and takes feedback to the thread t
   await expect
     .element(
       dialog.getByRole("button", {
-        name: "1 finished, can be removed · 1 more branch · 3 untouched for two weeks",
+        name: "1 finished, can be removed · 1 finished, look first · 1 more branch · 3 untouched for two weeks",
       }),
     )
     .toBeVisible();

@@ -29,6 +29,7 @@ import { cn } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useProjects, useVisibleThreadShells } from "../state/entities";
 import { orchestrationEnvironment } from "../state/orchestration";
+import { environmentThreadShells } from "../state/threads";
 import { terminalEnvironment } from "../state/terminal";
 import { useKnownTerminalSessions } from "../state/terminalSessions";
 import { useAtomCommand } from "../state/use-atom-command";
@@ -52,6 +53,7 @@ import {
 } from "./workView.logic";
 
 const PLAY_ACTION = "play-latest";
+const PLAY_AGAIN_MS = 5_000;
 const PLAY_TERMINAL = "play-latest";
 const SEARCH_LIMIT = 25;
 const SEARCH_AGAIN_MS = 20_000;
@@ -137,7 +139,14 @@ function WorkProject({ project, onLeave }: { project: Project; onLeave: () => vo
       thread.projectId === home.id &&
       thread.archivedAt === null,
   );
+  // Every thread counts here, also in other projects and those a filter hides.
+  const everyThread = useAtomValue(environmentThreadShells.threadShellsAtom).filter(
+    (thread) => thread.archivedAt === null,
+  );
   const parts = project.playtest?.parts ?? [];
+  // Files that are the same in several folders can't get lost with one of them.
+  const isCopy = (one: Project["unsaved"][number]) => one.common && one.commits === 0;
+  const unsaved = project.unsaved.filter((one) => !isCopy(one));
   const { active, rest } = sortBranches(project.branches, (branch) => {
     const thread = knownThread(branch.name, branch.pull, threads);
     return thread !== null && threadWork(thread.source) !== null;
@@ -259,9 +268,9 @@ function WorkProject({ project, onLeave }: { project: Project; onLeave: () => vo
           />
         ))}
       </Group>
-      {project.unsaved.length > 0 ? (
-        <Group count={project.unsaved.length} title="Folders with unsaved work and no branch above">
-          {project.unsaved.map(({ folder, changed, commits }) => (
+      {unsaved.length > 0 ? (
+        <Group count={unsaved.length} title="Folders with unsaved work and no branch above">
+          {unsaved.map(({ folder, changed, commits }) => (
             <li className="flex flex-col gap-1 px-3 py-2.5 text-sm" key={folder}>
               <span className="truncate" dir="ltr">
                 {folder}
@@ -273,7 +282,13 @@ function WorkProject({ project, onLeave }: { project: Project; onLeave: () => vo
           ))}
         </Group>
       ) : null}
-      <Rest finished={freeFolders(project.finished, threads)} old={project.old} rest={rest} />
+      <Rest
+        finished={freeFolders(project.finished, everyThread)}
+        copies={project.unsaved.filter(isCopy)}
+        old={project.old}
+        rest={rest}
+        sure={home !== undefined && !project.failed && !isOld(project, now)}
+      />
     </section>
   );
 }
@@ -294,10 +309,11 @@ function PlayButton({
   // A terminal always belongs to a thread.
   const thread = threads.toSorted((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))[0];
   // In any thread: the newest one changes, and the command must not be typed into a running program.
-  const running = useKnownTerminalSessions({
+  const sessions = useKnownTerminalSessions({
     environmentId: home.environmentId,
     threadId: null,
-  })?.some(
+  });
+  const running = sessions?.some(
     ({ target, state }) =>
       target.terminalId === PLAY_TERMINAL &&
       state.hasRunningSubprocess &&
@@ -323,7 +339,8 @@ function PlayButton({
             input: { ...target, data: projectScriptTerminalInput(script.command) },
           })
         : opened;
-    setStarting(false);
+    // The server takes a moment to notice what runs in a terminal.
+    setTimeout(() => setStarting(false), PLAY_AGAIN_MS);
     toastManager.add(
       stackedThreadToast(
         written._tag === "Success"
@@ -339,7 +356,7 @@ function PlayButton({
   return (
     <Button
       className="ms-auto"
-      disabled={starting || running === true || !allowed}
+      disabled={starting || sessions === null || running === true || !allowed}
       onClick={() => void play()}
       size="sm"
     >
@@ -480,6 +497,9 @@ function BranchRow({
         ) : null}
         {playtest === "in" ? <span>In the playtest</span> : null}
         {playtest === "older" ? <span>Older version in the playtest</span> : null}
+        {branch.common && branch.changed ? (
+          <span>{branch.changed} files not committed, the same as in other folders</span>
+        ) : null}
         {facts.length > 0 ? (
           <span className="text-warning-foreground">{facts.join(", ")}</span>
         ) : null}
@@ -491,12 +511,22 @@ function BranchRow({
 function Rest({
   finished,
   old,
+  copies,
   rest,
-}: Pick<Project, "finished" | "old"> & { rest: ReadonlyArray<Branch> }) {
-  const clean = finished.filter(({ changed }) => changed === 0).length;
+  sure,
+}: Pick<Project, "finished" | "old"> & {
+  rest: ReadonlyArray<Branch>;
+  copies: Project["unsaved"];
+  /** Whether the list is new enough, and its threads known, to call a folder removable. */
+  sure: boolean;
+}) {
+  const clean = sure
+    ? finished.filter(({ changed, ignored }) => changed === 0 && ignored?.length === 0).length
+    : 0;
   const said = [
     ...(clean > 0 ? [`${clean} finished, can be removed`] : []),
     ...(finished.length > clean ? [`${finished.length - clean} finished, look first`] : []),
+    ...(copies.length > 0 ? [`${copies.length} in use or new`] : []),
     ...(rest.length > 0
       ? [`${rest.length} more ${rest.length === 1 ? "branch" : "branches"}`]
       : []),
@@ -508,12 +538,17 @@ function Rest({
       <FoldLine>{said}</FoldLine>
       <CollapsiblePanel>
         <ul className="flex flex-col gap-1 ps-6 pt-2 text-muted-foreground text-xs">
-          {finished.map(({ folder, branch, changed }) => (
-            <li className="truncate" dir="ltr" key={folder}>
+          {finished.map(({ folder, branch, changed, ignored }) => (
+            <li className="wrap-anywhere" dir="ltr" key={folder}>
               <span className="font-mono">{branch || "no branch"}</span> finished, in {folder}
-              {changed > 0
-                ? ` (${changed} files not committed, the same names in other folders)`
-                : ""}
+              {changed > 0 ? `. ${changed} files not committed, the same as in other folders` : ""}
+              {ignored === null ? ". Ignored files could not be read" : ""}
+              {ignored && ignored.length > 0 ? `. Git ignores: ${ignored.join(", ")}` : ""}
+            </li>
+          ))}
+          {copies.map(({ folder, changed }) => (
+            <li className="wrap-anywhere" dir="ltr" key={folder}>
+              {folder}, {changed} files not committed, the same as in other folders
             </li>
           ))}
           {rest.map((branch) => (

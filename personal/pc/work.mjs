@@ -112,7 +112,6 @@ export async function look(projects, folder, read, now = Date.now, current = () 
     name,
     failed: failed === true,
     playtestFolder: last?.playtest ?? null,
-    playtestFolder: last?.playtest ?? null,
     playtest: last?.playtest ? readPlaytest(last.playtest) : null,
   }));
   // Another run may have taken over during a long read.
