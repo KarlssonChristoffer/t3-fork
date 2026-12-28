@@ -21,7 +21,9 @@ $name = $about.Name
 $description = $about.Description
 $scripts = "$env:LOCALAPPDATA\t3-frontend-pull"
 $frontend = "$env:LOCALAPPDATA\t3-frontend"
-$numbers = "$frontend\$What.json"
+# T3's server gives the frontend folder to anyone on the network, without a login, so only bare numbers go there.
+$place = if ($What -eq 'work') { "$env:USERPROFILE\.t3-work" } else { $frontend }
+$numbers = "$place\$What.json"
 $program = "$scripts\$What.mjs"
 $catchup = "$env:USERPROFILE\.claude\skills\catchup\catchup.py"
 
@@ -34,10 +36,11 @@ switch ($Action) {
       if (-not (Test-Path -LiteralPath "$folder\.t3-frontend")) { throw "$folder is missing: run install-task.ps1 first" }
     }
     if (-not $Places) { throw 'Give at least one <name>=<place>' }
-    foreach ($place in $Places) { if ($place -notmatch $about.Place) { throw "Not usable for ${What}: $place" } }
+    foreach ($one in $Places) { if ($one -notmatch $about.Place) { throw "Not usable for ${What}: $one" } }
     $first = @()
     if ($What -eq 'work') {
       if (-not (Test-Path -LiteralPath $catchup)) { throw "$catchup is missing: run devkit's install.sh first" }
+      if (-not (Select-String -LiteralPath $catchup -SimpleMatch '"--json"' -Quiet)) { throw "$catchup is too old to give --json: update devkit first" }
       $first = @($catchup)
     }
     $node = "$env:ProgramFiles\nodejs\node.exe"
@@ -50,7 +53,7 @@ switch ($Action) {
     $words = ($first + $Places | ForEach-Object { '"' + $_ + '"' }) -join ' '
     # conhost --headless gives node a console without a window.
     $run = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\conhost.exe" -WorkingDirectory $scripts `
-      -Argument "--headless `"$node`" `"$program`" `"$frontend`" $words"
+      -Argument "--headless `"$node`" `"$program`" `"$place`" $words"
     $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
     # Every ten minutes too: it does nothing while the program runs, and starts it again if it ended.
     $when = (New-ScheduledTaskTrigger -AtLogOn -User $user),

@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { look, parsePlaytest, parseProjects } from "./work.mjs";
+import { look, parsePlaytest, parseProjects, remember } from "./work.mjs";
 
 const root = fs.mkdtempSync(join(tmpdir(), "t3-work-"));
 after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
@@ -79,6 +79,17 @@ test("branches are read every ten minutes, the playtest each round, and a failur
   assert.equal(reads, 2);
   assert.equal(written()[0].seen, "2026-06-01T12:00:00.000Z");
   assert.equal(written()[0].branches[0].name, "rain/all");
+  assert.equal(written()[0].failed, true);
+  // The computer starts again, and the first try goes wrong.
+  const again = parseProjects([`Game=${game}`]);
+  remember(again, root);
+  await look(again, root, read, () => at + 700_000);
+  assert.equal(written()[0].seen, "2026-06-01T12:00:00.000Z");
+  assert.equal(written()[0].playtest.parts[0].branch, "snow/all");
+  // Nothing is written by a run that another one has replaced.
+  fs.rmSync(join(root, "work.json"));
+  await look(again, root, read, () => at, () => false);
+  assert.equal(fs.existsSync(join(root, "work.json")), false);
 });
 
 test("a project that was never read says so", async () => {

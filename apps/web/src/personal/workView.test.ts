@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   type Branch,
   factsOf,
+  freeFolders,
   knownThread,
   mentions,
   playtestState,
@@ -22,6 +23,7 @@ const branch = (fields: Partial<Branch> = {}): Branch => ({
   notPushed: 0,
   remoteOnly: false,
   changed: 0,
+  common: false,
   combined: false,
   partOf: null,
   inPlaytest: false,
@@ -34,11 +36,13 @@ const pull = (fields: Partial<NonNullable<Branch["pull"]>> = {}) => ({
   url: "https://example.test/7",
   draft: false,
   checks: "checks passed",
+  toMain: true,
   ...fields,
 });
 const thread = (fields: object = {}, source: object = {}) =>
   ({
     branch: null,
+    worktreePath: null,
     pullRequests: [],
     settledAt: null,
     ...fields,
@@ -55,6 +59,16 @@ describe("sortBranches", () => {
     ]);
     expect(active.map(({ name }) => name)).toEqual(["feat/fog"]);
     expect(rest.map(({ name }) => name)).toEqual(["copy", "part", "far"]);
+  });
+
+  it("folds a part only into a branch that is in the list", () => {
+    const far = branch({ name: "far", remoteOnly: true });
+    const near = branch({ name: "near", partOf: "far" });
+    expect(sortBranches([far, near]).active).toEqual([near]);
+    const deep = branch({ name: "deep", partOf: "part" });
+    const part = branch({ name: "part", partOf: "feat/fog", changed: 3, common: true });
+    expect(sortBranches([deep, part, branch()]).active).toEqual([branch()]);
+    expect(sortBranches([deep, part, branch()], (one) => one === deep).active).toContain(deep);
   });
 
   it("never folds away work that is saved nowhere else, or a pull request", () => {
@@ -83,6 +97,9 @@ it.each([
   ],
   ["failed", branch({ pull: pull({ checks: "checks FAILED" }) }), thread(), "Checks failed"],
   ["ready", branch({ pull: pull() }), thread(), "Ready to merge"],
+  ["unsaved", branch({ changed: 1, pull: pull() }), thread(), "Your turn"],
+  ["stacked", branch({ pull: pull({ toMain: false }) }), thread(), "Your turn"],
+  ["unchecked", branch({ pull: pull({ checks: "no checks" }) }), thread(), "Ready, no checks"],
   ["a draft", branch({ pull: pull({ draft: true }) }), thread(), "Your turn"],
   ["clashes", branch({ clash: true, pull: pull() }), thread(), "Your turn"],
   ["checks run", branch({ pull: pull({ checks: "checks still running" }) }), thread(), "Your turn"],
@@ -97,6 +114,20 @@ it("doesn't say that a thread is missing before it has looked", () => {
   expect(statusOf(branch(), null, false, NOW).label).toBe("Finding its thread…");
 });
 
+it("offers no folder that an open thread uses", () => {
+  const folders = ["a", "b", "c"].map((name) => ({
+    folder: `E:/${name}`,
+    branch: name,
+    changed: 0,
+  }));
+  const threads = [
+    thread({ branch: "a" }),
+    thread({ worktreePath: "E:\\b" }),
+    thread({ branch: "c", settledAt: "2026-12-28T10:00:00Z" }),
+  ];
+  expect(freeFolders(folders, threads).map(({ branch: name }) => name)).toEqual(["c"]);
+});
+
 it("names what can be lost", () => {
   expect(factsOf(branch({ clash: true, changed: 1, notPushed: 2 }))).toEqual([
     "clashes with main",
@@ -107,8 +138,9 @@ it("names what can be lost", () => {
 
 it("finds the open thread of a branch, also by its pull request", () => {
   const settled = thread({ branch: "feat/fog", settledAt: "2026-12-01T00:00:00Z" });
-  const open = thread({ pullRequests: [{ number: 7 }] });
-  expect(knownThread("feat/fog", 7, [thread(), settled, open])).toBe(open);
+  const open = thread({ pullRequests: [{ number: 7, url: "https://example.test/7" }] });
+  const elsewhere = thread({ pullRequests: [{ number: 7, url: "https://other.test/7" }] });
+  expect(knownThread("feat/fog", pull(), [thread(), settled, elsewhere, open])).toBe(open);
   expect(knownThread("feat/fog", null, [thread(), settled, open])).toBe(settled);
   expect(knownThread("other", null, [settled, open])).toBeNull();
 });
@@ -147,6 +179,8 @@ it("takes a part's first line as its name", () => {
 it("reads only its own file, and paths in either spelling", () => {
   expect(readProjects("<!doctype html>")).toBeNull();
   expect(readProjects('{"machines":[]}')).toBeNull();
-  expect(readProjects('{"projects":[{"branches":[],"finished":[]}]}')).toHaveLength(1);
+  expect(
+    readProjects('{"projects":[{"branches":[],"finished":[],"unsaved":[],"notes":[]}]}'),
+  ).toHaveLength(1);
   expect(samePlace("E:\\Dev\\Game", "e:/dev/game/")).toBe(true);
 });

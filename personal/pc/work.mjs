@@ -1,7 +1,8 @@
-// Leaves what is going on in the user's projects where the app's window can read it: the branches, and what is new to play.
-//   node work.mjs <frontend folder> <catchup.py> <name>=<project folder> [<name>=<project folder> ...]
-// The file is <frontend folder>/work.json: { projects: [{ name, seen, ...what `catchup.py --json` gives, playtest }] }.
-// `seen` is when the branches were last read, and null before the first time. An old one means that something is wrong.
+// Leaves what is going on in the user's projects where the app can read it: the branches, and what is new to play.
+//   node work.mjs <folder> <catchup.py> <name>=<project folder> [<name>=<project folder> ...]
+// The file is <folder>/work.json: { projects: [{ name, seen, failed, ...what `catchup.py --json` gives, playtest }] }.
+// `seen` is when the branches were last read, null when never. `failed` says that the last try went wrong.
+// Not in the frontend folder: T3's server gives those files to anyone on the network, without a login.
 //
 // The branches are read by devkit's catchup.py, which only looks (its git fetch aside). That takes a while, so it is done every
 // ten minutes and at low priority. The list of what is new to play is one file, and is read each round.
@@ -54,7 +55,7 @@ function readPlaytest(folder) {
 export function parseProjects(words) {
   const found = words.map((word) => /^([^=]{1,40})=(.+)$/.exec(word)?.slice(1));
   if (found.length === 0 || found.includes(undefined))
-    throw new Error("use: work.mjs <frontend folder> <catchup.py> <name>=<project folder> ...");
+    throw new Error("use: work.mjs <folder> <catchup.py> <name>=<project folder> ...");
   return found.map(([name, folder]) => ({ name, folder }));
 }
 
@@ -71,46 +72,71 @@ export async function readBranches(catchup, folder) {
   return project;
 }
 
+/** What an earlier run left, so that a restart doesn't begin with an empty list. */
+export function remember(projects, folder) {
+  try {
+    const { projects: known } = JSON.parse(fs.readFileSync(join(folder, "work.json"), "utf8"));
+    for (const one of projects) {
+      const last = known.find(({ name, seen }) => name === one.name && seen);
+      if (last) one.last = { ...last, playtest: last.playtestFolder };
+    }
+  } catch {
+    // the first run, or a broken file: everything is read anew
+  }
+}
+
 /** One round. A project that can't be read keeps what was known, with the time of that. */
-export async function look(projects, folder, read, now = Date.now) {
+export async function look(projects, folder, read, now = Date.now, current = () => true) {
   for (const one of projects) {
     if (now() < (one.next ?? 0)) continue;
     one.next = now() + BRANCHES_MS;
     try {
       one.last = { ...(await read(one.folder)), seen: new Date(now()).toISOString() };
+      one.failed = false;
     } catch (error) {
+      one.failed = true;
       console.error(printable(`${one.name}: ${error.message}`));
     }
   }
-  const said = projects.map(({ name, folder: root, last }) => ({
+  const said = projects.map(({ name, folder: root, last, failed }) => ({
     ...(last ?? {
       folder: root,
       branches: [],
       finished: [],
+      unsaved: [],
       worktrees: 0,
       old: 0,
       notes: [],
       seen: null,
     }),
     name,
+    failed: failed === true,
+    playtestFolder: last?.playtest ?? null,
+    playtestFolder: last?.playtest ?? null,
     playtest: last?.playtest ? readPlaytest(last.playtest) : null,
   }));
-  writeWhole(join(folder, "work.json"), `${JSON.stringify({ projects: said })}\n`);
+  // Another run may have taken over during a long read.
+  if (current()) writeWhole(join(folder, "work.json"), `${JSON.stringify({ projects: said })}\n`);
 }
 
 async function main([folder, catchup, ...words]) {
   const projects = parseProjects(words);
-  if (!fs.existsSync(join(folder, ".t3-frontend")))
-    throw new Error(`${folder} is not the frontend folder`);
   if (!fs.existsSync(catchup)) throw new Error(`${catchup} is missing`);
   os.setPriority(os.constants.priority.PRIORITY_BELOW_NORMAL); // what it starts gets the same
   const self = fileURLToPath(import.meta.url);
   const version = () => fs.statSync(self, { throwIfNoEntry: false })?.mtimeMs;
   const started = version();
+  remember(projects, folder);
   while (version() === started) {
     const next = Date.now() + ROUND_MS;
     try {
-      await look(projects, folder, (project) => readBranches(catchup, project));
+      await look(
+        projects,
+        folder,
+        (project) => readBranches(catchup, project),
+        Date.now,
+        () => version() === started,
+      );
     } catch (error) {
       console.error(printable(error.message)); // a full disk, for one: the next round may do better
     }

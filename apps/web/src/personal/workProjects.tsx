@@ -6,10 +6,10 @@ import type {
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/models";
 import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
-import { AuthTerminalOperateScope } from "@t3tools/contracts/auth";
 import {
   projectScriptRuntimeEnv,
   projectScriptTerminalInput,
+  resolveProjectScripts,
 } from "@t3tools/shared/projectScripts";
 import { textDirection } from "@t3tools/shared/textDirection";
 import { useNavigate } from "@tanstack/react-router";
@@ -24,17 +24,20 @@ import { Button } from "../components/ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../components/ui/collapsible";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { readComposerDraftPrompt, useComposerDraftStore } from "../composerDraftStore";
+import { useEnvironmentSettings } from "../hooks/useSettings";
 import { cn } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useProjects, useVisibleThreadShells } from "../state/entities";
 import { orchestrationEnvironment } from "../state/orchestration";
-import { readEnvironmentScope } from "../state/session";
 import { terminalEnvironment } from "../state/terminal";
+import { useKnownTerminalSessions } from "../state/terminalSessions";
 import { useAtomCommand } from "../state/use-atom-command";
 import { buildThreadRouteParams } from "../threadRoutes";
+import { threadWork } from "./work";
 import {
   type Branch,
   factsOf,
+  freeFolders,
   isOld,
   knownThread,
   mentions,
@@ -51,30 +54,37 @@ import {
 const PLAY_ACTION = "play-latest";
 const PLAY_TERMINAL = "play-latest";
 const SEARCH_LIMIT = 25;
+const SEARCH_AGAIN_MS = 20_000;
 const SEARCH_MS = 10_000;
 const KEEP_FOUND_MS = 10 * 60_000;
 const PARTS_SHOWN = 6;
 
-type ThreadOf = (branch: string, pull?: number | null) => EnvironmentThreadShell | null;
+/** `guessed`: T3 doesn't tie the thread to the branch, but its messages name it. */
+type Owner = { readonly thread: EnvironmentThreadShell; readonly guessed: boolean };
 
 /** The threads whose messages name each of these branches, best first. Asked one at a time, while the list is open. */
 const mentionsAtom = Atom.family((key: string) =>
   Atom.make<ReadonlyMap<string, ReadonlyArray<string>>>((get) => {
     const { environmentId, projectId, names } = JSON.parse(key) as {
       environmentId: EnvironmentProject["environmentId"];
-      projectId: string;
+      projectId: EnvironmentProject["id"];
       names: ReadonlyArray<string>;
     };
     const stop = new AbortController();
-    get.addFinalizer(() => stop.abort());
+    let again: ReturnType<typeof setTimeout> | undefined;
+    get.addFinalizer(() => {
+      stop.abort();
+      clearTimeout(again);
+    });
+    let found: ReadonlyMap<string, ReadonlyArray<string>> = new Map();
     const ask = async () => {
-      let found: ReadonlyMap<string, ReadonlyArray<string>> = new Map();
       for (const name of names) {
+        if (found.has(name)) continue;
         const answer = await executeAtomQuery(
           appAtomRegistry,
           orchestrationEnvironment.threadSearch({
             environmentId,
-            input: { query: name, limit: SEARCH_LIMIT },
+            input: { query: name, limit: SEARCH_LIMIT, projectIds: [projectId] },
           }),
           {
             signal: AbortSignal.any([stop.signal, AbortSignal.timeout(SEARCH_MS)]),
@@ -83,15 +93,15 @@ const mentionsAtom = Atom.family((key: string) =>
           },
         );
         if (stop.signal.aborted) return;
-        const threads =
-          answer._tag === "Success"
-            ? answer.value.matches
-                .filter((match) => match.projectId === projectId && mentions(match.snippet, name))
-                .map((match) => match.threadId)
-            : [];
+        // No answer is not the same as no thread.
+        if (answer._tag !== "Success") continue;
+        const threads = answer.value.matches
+          .filter((match) => match.projectId === projectId && mentions(match.snippet, name))
+          .map((match) => match.threadId);
         found = new Map(found).set(name, threads);
         get.setSelf(found);
       }
+      if (found.size < names.length) again = setTimeout(() => void ask(), SEARCH_AGAIN_MS);
     };
     void ask();
     return new Map();
@@ -128,11 +138,14 @@ function WorkProject({ project, onLeave }: { project: Project; onLeave: () => vo
       thread.archivedAt === null,
   );
   const parts = project.playtest?.parts ?? [];
-  const { active, rest } = sortBranches(project.branches);
+  const { active, rest } = sortBranches(project.branches, (branch) => {
+    const thread = knownThread(branch.name, branch.pull, threads);
+    return thread !== null && threadWork(thread.source) !== null;
+  });
   const unknown = Array.from(
     new Set([
       ...active
-        .filter((branch) => !knownThread(branch.name, branch.pull?.number ?? null, threads))
+        .filter((branch) => !knownThread(branch.name, branch.pull, threads))
         .map(({ name }) => name),
       ...parts.flatMap(({ branch }) =>
         branch && !knownThread(ownBranch(branch), null, threads) ? [ownBranch(branch)] : [],
@@ -146,12 +159,12 @@ function WorkProject({ project, onLeave }: { project: Project; onLeave: () => vo
         )
       : NO_MENTIONS,
   );
-  const threadOf: ThreadOf = (name, pull = null) => {
+  const ownerOf = (name: string, pull: Branch["pull"] = null): Owner | null => {
     const known = knownThread(name, pull, threads);
-    if (known) return known;
+    if (known) return { thread: known, guessed: false };
     for (const id of found.get(name) ?? []) {
       const thread = threads.find((one) => one.id === id);
-      if (thread) return thread;
+      if (thread) return { thread, guessed: true };
     }
     return null;
   };
@@ -173,9 +186,9 @@ function WorkProject({ project, onLeave }: { project: Project; onLeave: () => vo
 
   const rows = active
     .map((branch) => {
-      const thread = threadOf(branch.name, branch.pull?.number ?? null);
+      const owner = ownerOf(branch.name, branch.pull);
       const searched = home === undefined || found.has(branch.name);
-      return { branch, thread, status: statusOf(branch, thread, searched, now) };
+      return { branch, owner, status: statusOf(branch, owner?.thread ?? null, searched, now) };
     })
     .toSorted((a, b) => a.status.rank - b.status.rank || b.branch.when - a.branch.when);
   const partRow = (part: Part) => (
@@ -185,7 +198,7 @@ function WorkProject({ project, onLeave }: { project: Project; onLeave: () => vo
       onFeedback={giveFeedback}
       onOpen={openThread}
       part={part}
-      thread={part.branch ? threadOf(ownBranch(part.branch)) : null}
+      owner={part.branch ? ownerOf(ownBranch(part.branch)) : null}
     />
   );
 
@@ -197,14 +210,14 @@ function WorkProject({ project, onLeave }: { project: Project; onLeave: () => vo
         </h2>
         <span className="text-muted-foreground text-xs">
           {project.seen === null ? (
-            "Reading the branches…"
+            "The branches could not be read. It tries again by itself."
           ) : (
             <>
               Read <RelativeTime timestamp={project.seen} />
             </>
           )}
         </span>
-        {project.seen !== null && isOld(project, now) ? (
+        {project.seen !== null && (project.failed || isOld(project, now)) ? (
           <Badge variant="warning">Out of date</Badge>
         ) : null}
         {home ? <PlayButton home={home} threads={threads} /> : null}
@@ -235,18 +248,32 @@ function WorkProject({ project, onLeave }: { project: Project; onLeave: () => vo
       ) : null}
 
       <Group count={active.length} title="Branches">
-        {rows.map(({ branch, thread, status }) => (
+        {rows.map(({ branch, owner, status }) => (
           <BranchRow
             branch={branch}
             key={branch.name}
             onOpen={openThread}
             playtest={playtestState(branch, parts)}
             status={status}
-            thread={thread}
+            owner={owner}
           />
         ))}
       </Group>
-      <Rest finished={project.finished} rest={rest} />
+      {project.unsaved.length > 0 ? (
+        <Group count={project.unsaved.length} title="Folders with unsaved work and no branch above">
+          {project.unsaved.map(({ folder, changed, commits }) => (
+            <li className="flex flex-col gap-1 px-3 py-2.5 text-sm" key={folder}>
+              <span className="truncate" dir="ltr">
+                {folder}
+              </span>
+              <span className="text-warning-foreground text-xs">
+                {factsOf({ clash: false, changed, common: false, notPushed: commits }).join(", ")}
+              </span>
+            </li>
+          ))}
+        </Group>
+      ) : null}
+      <Rest finished={freeFolders(project.finished, threads)} old={project.old} rest={rest} />
     </section>
   );
 }
@@ -260,10 +287,22 @@ function PlayButton({
 }) {
   const openTerminal = useAtomCommand(terminalEnvironment.open, "terminal open");
   const write = useAtomCommand(terminalEnvironment.write, "terminal write");
+  const settings = useEnvironmentSettings(home.environmentId);
+  const allowed = useAtomValue(terminalEnvironment.write.permissionAtom(home.environmentId));
   const [starting, setStarting] = useState(false);
-  const script = home.scripts.find(({ id }) => id === PLAY_ACTION);
+  const script = resolveProjectScripts(settings, home).find(({ id }) => id === PLAY_ACTION);
   // A terminal always belongs to a thread.
   const thread = threads.toSorted((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))[0];
+  // In any thread: the newest one changes, and the command must not be typed into a running program.
+  const running = useKnownTerminalSessions({
+    environmentId: home.environmentId,
+    threadId: null,
+  })?.some(
+    ({ target, state }) =>
+      target.terminalId === PLAY_TERMINAL &&
+      state.hasRunningSubprocess &&
+      threads.some(({ id }) => id === target.threadId),
+  );
   if (!script || !thread) return null;
   const play = async () => {
     setStarting(true);
@@ -300,12 +339,12 @@ function PlayButton({
   return (
     <Button
       className="ms-auto"
-      disabled={starting || !readEnvironmentScope(home.environmentId, AuthTerminalOperateScope)}
+      disabled={starting || running === true || !allowed}
       onClick={() => void play()}
       size="sm"
     >
       <PlayIcon />
-      Play latest
+      {running ? "Still running" : "Play latest"}
     </Button>
   );
 }
@@ -338,13 +377,13 @@ function FoldLine({ className, children }: { className?: string; children: React
 
 function PlaytestPart({
   part,
-  thread,
+  owner,
   cwd,
   onOpen,
   onFeedback,
 }: {
   part: Part;
-  thread: EnvironmentThreadShell | null;
+  owner: Owner | null;
   cwd: string;
   onOpen: (thread: EnvironmentThreadShell) => void;
   onFeedback: (thread: EnvironmentThreadShell, line: string) => void;
@@ -354,7 +393,10 @@ function PlaytestPart({
     <Collapsible render={<li />}>
       <CollapsibleTrigger className="group flex w-full items-start gap-2 px-3 py-2.5 text-start text-sm">
         <ChevronRightIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground group-data-panel-open:rotate-90" />
-        <span className="line-clamp-2 min-w-0 flex-1" dir="auto">
+        <span
+          className="line-clamp-2 min-w-0 flex-1 group-data-panel-open:line-clamp-none"
+          dir="auto"
+        >
           {line}
         </span>
       </CollapsibleTrigger>
@@ -362,15 +404,16 @@ function PlaytestPart({
         <div className="flex flex-col gap-3 ps-9 pe-3 pb-3">
           <ChatMarkdown cwd={cwd} text={body} />
           <div className="flex flex-wrap items-center gap-2">
-            {thread ? (
+            {owner ? (
               <>
-                <Button onClick={() => onFeedback(thread, line)} size="sm" variant="outline">
+                <Button onClick={() => onFeedback(owner.thread, line)} size="sm" variant="outline">
                   <MessageSquareIcon />
                   Give feedback
                 </Button>
-                <Button onClick={() => onOpen(thread)} size="sm" variant="ghost">
+                <Button onClick={() => onOpen(owner.thread)} size="sm" variant="ghost">
                   Open thread
                 </Button>
+                <OwnerName owner={owner} />
               </>
             ) : null}
             {part.branch ? (
@@ -385,15 +428,24 @@ function PlaytestPart({
   );
 }
 
+function OwnerName({ owner: { thread, guessed } }: { owner: Owner }) {
+  return (
+    <span className="min-w-0 truncate text-sm">
+      {guessed ? <span className="text-muted-foreground">Probably: </span> : null}
+      <bdi>{thread.title}</bdi>
+    </span>
+  );
+}
+
 function BranchRow({
   branch,
-  thread,
+  owner,
   playtest,
   status,
   onOpen,
 }: {
   branch: Branch;
-  thread: EnvironmentThreadShell | null;
+  owner: Owner | null;
   playtest: ReturnType<typeof playtestState>;
   status: ReturnType<typeof statusOf>;
   onOpen: (thread: EnvironmentThreadShell) => void;
@@ -407,14 +459,14 @@ function BranchRow({
           {status.label}
         </Badge>
       </div>
-      {thread ? (
+      {owner ? (
         <button
           className="w-fit max-w-full truncate text-start hover:underline"
-          dir={textDirection(thread.title)}
-          onClick={() => onOpen(thread)}
+          dir={textDirection(owner.thread.title)}
+          onClick={() => onOpen(owner.thread)}
           type="button"
         >
-          {thread.title}
+          <OwnerName owner={owner} />
         </button>
       ) : null}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground text-xs">
@@ -436,22 +488,32 @@ function BranchRow({
   );
 }
 
-function Rest({ finished, rest }: Pick<Project, "finished"> & { rest: ReadonlyArray<Branch> }) {
-  if (finished.length === 0 && rest.length === 0) return null;
+function Rest({
+  finished,
+  old,
+  rest,
+}: Pick<Project, "finished" | "old"> & { rest: ReadonlyArray<Branch> }) {
+  const clean = finished.filter(({ changed }) => changed === 0).length;
   const said = [
-    ...(finished.length > 0 ? [`${finished.length} finished, can be removed`] : []),
+    ...(clean > 0 ? [`${clean} finished, can be removed`] : []),
+    ...(finished.length > clean ? [`${finished.length - clean} finished, look first`] : []),
     ...(rest.length > 0
       ? [`${rest.length} more ${rest.length === 1 ? "branch" : "branches"}`]
       : []),
+    ...(old > 0 ? [`${old} untouched for two weeks`] : []),
   ].join(" · ");
+  if (said === "") return null;
   return (
     <Collapsible>
       <FoldLine>{said}</FoldLine>
       <CollapsiblePanel>
         <ul className="flex flex-col gap-1 ps-6 pt-2 text-muted-foreground text-xs">
-          {finished.map(({ folder, branch }) => (
+          {finished.map(({ folder, branch, changed }) => (
             <li className="truncate" dir="ltr" key={folder}>
               <span className="font-mono">{branch || "no branch"}</span> finished, in {folder}
+              {changed > 0
+                ? ` (${changed} files not committed, the same names in other folders)`
+                : ""}
             </li>
           ))}
           {rest.map((branch) => (
