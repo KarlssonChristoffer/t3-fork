@@ -207,6 +207,7 @@ import {
 } from "./threadActionMenu.logic";
 import { closeThreadPopout, isThreadPoppedOut, threadPopoutsSupported } from "../threadPopoutStore";
 import { popOutThread } from "../threadPopoutActions";
+import { isOutsideWindow, popoutDragLabel, popOutDroppedThread } from "../personal/dragPopout";
 import {
   applySidebarThreadDrop,
   groupSidebarThreadsByProject,
@@ -2183,6 +2184,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const bounds = (threadListRef.current ?? searchResultsListRef.current)?.getBoundingClientRect();
     return bounds !== undefined && (point.x < bounds.left || point.x > bounds.right);
   };
+  const popsOutAt = (point: { x: number; y: number }) =>
+    threadPopoutsSupported && threadPopoutWindowsEnabled && isOutsideWindow(point);
   // The path out of the list often crosses dnd-kit's edge zone, which autoscrolls the sidebar.
   const restoreDragScroll = () => {
     const scroll = dragScrollRef.current;
@@ -2192,7 +2195,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   };
   const moveThreadContextDrag = (point: { x: number; y: number }) => {
     // Search results cannot reorder, so their context preview starts inside the list.
-    const contextDrag = searchResultsListRef.current !== null || pointerOutsideThreadList(point);
+    const popsOut = popsOutAt(point);
+    const contextDrag =
+      popsOut || searchResultsListRef.current !== null || pointerOutsideThreadList(point);
     const scroll = dragScrollRef.current;
     const updateDragState = () =>
       setDragState((current) =>
@@ -2222,6 +2227,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     }
     restoreDragScroll();
     const threads = contextDragThreads();
+    if (popsOut) {
+      const label = popoutDragLabel(point, threads.length);
+      moveThreadContextDragGhost(point, { title: label.title, count: 1 }, label.point);
+      return true;
+    }
     const dragKey = contextDragKeyRef.current ?? "";
     const threadRef = parseScopedThreadKey(dragKey);
     const title =
@@ -2232,6 +2242,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     return true;
   };
   const dropThreadContextDrag = (point: { x: number; y: number }) => {
+    const screenPoint = dragSensorRef.current?.screenPoint;
+    if (screenPoint && popsOutAt(point)) {
+      restoreDragScroll();
+      void popOutDroppedThread(contextDragThreads(), screenPoint, messages);
+      return true;
+    }
     const folderMove = resolveFolderMove(point);
     if (folderMove) {
       const { thread, projectId } = folderMove;

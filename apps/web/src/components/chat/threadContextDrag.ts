@@ -75,6 +75,7 @@ function findDropTarget(point: { x: number; y: number }): HTMLElement | null {
 export function moveThreadContextDrag(
   point: { x: number; y: number },
   label: { title: string; count: number },
+  labelPoint = point,
 ) {
   const target = findDropTarget(point);
   if (target !== overTarget) {
@@ -82,7 +83,7 @@ export function moveThreadContextDrag(
     target?.setAttribute(DROP_OVER_ATTRIBUTE, "true");
     overTarget = target;
   }
-  setGhost({ x: point.x, y: point.y, ...label });
+  setGhost({ x: labelPoint.x, y: labelPoint.y, ...label });
 }
 
 export function endThreadContextDrag() {

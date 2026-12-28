@@ -267,7 +267,13 @@ export async function openThreadPopout(
   // The caller imports the chat. The EPUB preview page bundles this store too, and an import()
   // here makes Rolldown move the main page's modules into extra eagerly loaded chunks.
   loadChat: () => Promise<typeof import("./components/threadPopoutChat")>,
+  /**
+   * The screen position of the window's top left corner, also for a window that is already open.
+   * The desktop app picks one without it.
+   */
+  at?: { readonly x: number; readonly y: number },
 ): Promise<boolean> {
+  if (at) findThreadPopout(threadRef)?.window.moveTo(Math.round(at.x), Math.round(at.y));
   if (revealThreadPopout(threadRef)) return true;
   const key = scopedThreadKey(threadRef);
   // A second request for the same thread can arrive while the first one waits.
@@ -287,7 +293,11 @@ export async function openThreadPopout(
     const name = `t3-thread-popout:${openedPopouts}`;
     await window.desktopBridge?.allowThreadPopout(name);
     if (cancelled) return true;
-    const child = window.open("about:blank", name, "popup");
+    const child = window.open(
+      "about:blank",
+      name,
+      at ? `popup,left=${Math.round(at.x)},top=${Math.round(at.y)}` : "popup",
+    );
     if (child === null) return false;
     makeNodesWithThisDocument(child.document);
     trackPenPresses(child.document);

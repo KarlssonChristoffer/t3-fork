@@ -36,6 +36,8 @@ export class SidebarPointerSensor {
     },
   ];
   autoScrollEnabled = true;
+  /** Where the pointer is on the screen, for a drop outside the window. */
+  screenPoint = { x: 0, y: 0 };
   private phase: "pending" | "dragging" | "finished" = "pending";
   private movesPastSlop = 0;
   private movesPastDistance = 0;
@@ -77,6 +79,7 @@ export class SidebarPointerSensor {
 
   private move = (event: PointerEvent) => {
     if (this.phase === "finished" || !isPressMove(this.pointer, event)) return;
+    this.screenPoint = { x: event.screenX, y: event.screenY };
     const coordinates = { x: event.clientX, y: event.clientY };
     // Desktop can report release on the final move. A missed release must not apply a sweep.
     if ((event.buttons & 1) === 0) {
@@ -121,6 +124,7 @@ export class SidebarPointerSensor {
 
   private end = (event: PointerEvent) => {
     if (event.pointerId !== this.pointer.pointerId) return;
+    this.screenPoint = { x: event.screenX, y: event.screenY };
     if (this.phase === "dragging") {
       const point = { x: event.clientX, y: event.clientY };
       if (this.props.options.onDrop?.(point)) return this.cancel();
