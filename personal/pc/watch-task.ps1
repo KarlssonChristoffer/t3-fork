@@ -40,7 +40,7 @@ switch ($Action) {
     $first = @()
     if ($What -eq 'work') {
       if (-not (Test-Path -LiteralPath $catchup)) { throw "$catchup is missing: run devkit's install.sh first" }
-      if (-not (Select-String -LiteralPath $catchup -SimpleMatch '"--json"' -Quiet)) { throw "$catchup is too old to give --json: update devkit first" }
+      if (-not (Select-String -LiteralPath $catchup -SimpleMatch 'add_argument("--json"' -Quiet)) { throw "$catchup is too old to give --json: update devkit first" }
       $first = @($catchup)
     }
     $node = "$env:ProgramFiles\nodejs\node.exe"
