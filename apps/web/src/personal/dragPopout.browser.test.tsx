@@ -4,6 +4,7 @@ import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
+import "~/index.css";
 import { act, render } from "../../test/render";
 import { ThreadContextDragGhost } from "../components/chat/ThreadContextDragGhost";
 import Sidebar from "../components/Sidebar";
@@ -15,6 +16,7 @@ import {
   useServerConfigEnvironmentIds,
 } from "../state/entities";
 import { useConnectedEnvironmentIds } from "../state/environments";
+import { useEnvironmentScope } from "../state/session";
 import { makeThreadFixture } from "../test-fixtures";
 import { useThreadPopoutStore } from "../threadPopoutStore";
 import { useThreadSelectionStore } from "../threadSelectionStore";
@@ -23,6 +25,8 @@ import { useThreadSelectionStore } from "../threadSelectionStore";
 vi.mock("../state/entities", { spy: true });
 // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- a thread in the list needs a connected server
 vi.mock("../state/environments", { spy: true });
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- a thread in the list needs a connected server
+vi.mock("../state/session", { spy: true });
 // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the app reads this once, before a test can add a desktop
 vi.mock(import("../threadPopoutStore"), async (original) => ({
   ...(await original()),
@@ -79,7 +83,8 @@ function desktop(threads = [thread]) {
     },
   ]);
   vi.mocked(useQuietThreadShells).mockReturnValue(threads);
-  // Only the threads of a connected machine can be dragged.
+  // Only threads on a connected machine that the user may operate can be dragged.
+  vi.mocked(useEnvironmentScope).mockReturnValue(true);
   vi.mocked(useConnectedEnvironmentIds).mockReturnValue([environmentId]);
   vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(new Set([environmentId]));
   stack.defer(() => {
@@ -167,10 +172,9 @@ it("stays in the list after a drop inside the window, just past its edge or with
     await dragTo(40, window.innerHeight + 60);
   }
   await using _screen = await openSidebar(false);
-  const titles = page.getByText("Night race").elements().length;
   await dragTo(-300, 100, async () => {
     // The ordinary drag label shows, so the drag itself did start.
-    await expect.poll(() => page.getByText("Night race").elements().length).toBeGreaterThan(titles);
+    await expect.element(page.getByText("Thread", { exact: true })).toBeInTheDocument();
     expect(hint().query()).toBeNull();
   });
   expect(getScreenDetails).not.toHaveBeenCalled();
