@@ -23,7 +23,13 @@ import {
   threadWithHistory,
 } from "../../test/fakeEnvironment";
 import { openApp } from "../../test/openApp";
-import { askQuickReply, isQuickReplyThread, REPLIES_KEY, SETTINGS_KEY } from "./quickReplies";
+import {
+  askQuickReply,
+  isQuickReplyThread,
+  REPLIES_KEY,
+  SETTINGS_KEY,
+  startQuickReplies,
+} from "./quickReplies";
 
 // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the app has no other seam for its login and socket, as in Sidebar.search.browser.test.tsx
 vi.mock("~/environments/primary/auth", { spy: true });
@@ -45,6 +51,8 @@ async function open(settings?: unknown, replies?: unknown) {
   localStorage.clear();
   if (settings !== undefined) localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
   if (replies !== undefined) localStorage.setItem(REPLIES_KEY, JSON.stringify(replies));
+  // The app outlives a test here, so it has to hear that its storage changed.
+  window.dispatchEvent(new StorageEvent("storage", { key: null }));
   stack.use(installFakeEnvironment([main], { acceptCommands: true }));
   stack.use(
     vi
@@ -139,6 +147,7 @@ it("deletes a side chat that a reload or a lost connection left behind", async (
   };
   await using _app = await open(undefined, { [MESSAGE]: left });
   await expect.element(page.getByText("All good.")).toBeVisible();
+  startQuickReplies();
   await vi.waitFor(() => expect(sent("thread.delete")).toMatchObject({ threadId: "left-behind" }));
   await vi.waitFor(() =>
     expect(JSON.parse(localStorage.getItem(REPLIES_KEY)!)[MESSAGE].deleted).toBe(true),
