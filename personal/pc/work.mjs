@@ -1,18 +1,13 @@
-// Leaves what is going on in the user's projects where the app can read it: the branches, and what is new to play.
-//   node work.mjs <folder> <catchup.py> <name>=<project folder> [<name>=<project folder> ...]
-// The file is <folder>/work.json: { projects: [{ name, seen, failed, ...what `catchup.py --json` gives, playtest }] }.
-// `seen` is when the branches were last read, null when never. `failed` says that the last try went wrong.
+// node work.mjs <folder> <catchup.py> <name>=<project folder> ... keeps <folder>/work.json up to date, for the app to read.
 // Not in the frontend folder: T3's server gives those files to anyone on the network, without a login.
-//
-// The branches are read by devkit's catchup.py, which only looks (its git fetch aside). That takes a while, so it is done every
-// ten minutes and at low priority. The list of what is new to play is one file, and is read each round.
+// Reading the branches takes a while, so it is done every ten minutes and at low priority; the playtest list each round.
 // Ends by itself when this file is changed or removed.
-import { execFile } from "node:child_process";
-import * as fs from "node:fs";
-import * as os from "node:os";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
+import * as NodeUtil from "node:util";
 import { printable, writeWhole } from "./t3-frontend.mjs";
 
 const ROUND_MS = 30_000;
@@ -46,7 +41,7 @@ export function parsePlaytest(text) {
 
 function readPlaytest(folder) {
   try {
-    return parsePlaytest(fs.readFileSync(join(folder, "PLAYTEST.md"), "utf8"));
+    return parsePlaytest(NodeFS.readFileSync(NodePath.join(folder, "PLAYTEST.md"), "utf8"));
   } catch {
     return null; // no playtest here, or it is being written this moment
   }
@@ -61,12 +56,16 @@ export function parseProjects(words) {
 
 /** What `catchup.py --json` says about one project. */
 export async function readBranches(catchup, folder) {
-  const { stdout } = await promisify(execFile)("python", ["-I", catchup, "--json", folder], {
-    encoding: "utf8",
-    maxBuffer: 20_000_000,
-    timeout: ANSWER_MS,
-    windowsHide: true,
-  });
+  const { stdout } = await NodeUtil.promisify(NodeChildProcess.execFile)(
+    "python",
+    ["-I", catchup, "--json", folder],
+    {
+      encoding: "utf8",
+      maxBuffer: 20_000_000,
+      timeout: ANSWER_MS,
+      windowsHide: true,
+    },
+  );
   const [project] = JSON.parse(stdout).projects;
   if (!project) throw new Error(`${folder} is not a git project`);
   return project;
@@ -75,7 +74,9 @@ export async function readBranches(catchup, folder) {
 /** What an earlier run left, so that a restart doesn't begin with an empty list. */
 export function remember(projects, folder) {
   try {
-    const { projects: known } = JSON.parse(fs.readFileSync(join(folder, "work.json"), "utf8"));
+    const { projects: known } = JSON.parse(
+      NodeFS.readFileSync(NodePath.join(folder, "work.json"), "utf8"),
+    );
     for (const one of projects) {
       const last = known.find(({ name, seen }) => name === one.name && seen);
       if (last) one.last = { ...last, playtest: last.playtestFolder };
@@ -115,15 +116,16 @@ export async function look(projects, folder, read, now = Date.now, current = () 
     playtest: last?.playtest ? readPlaytest(last.playtest) : null,
   }));
   // Another run may have taken over during a long read.
-  if (current()) writeWhole(join(folder, "work.json"), `${JSON.stringify({ projects: said })}\n`);
+  if (current())
+    writeWhole(NodePath.join(folder, "work.json"), `${JSON.stringify({ projects: said })}\n`);
 }
 
 async function main([folder, catchup, ...words]) {
   const projects = parseProjects(words);
-  if (!fs.existsSync(catchup)) throw new Error(`${catchup} is missing`);
-  os.setPriority(os.constants.priority.PRIORITY_BELOW_NORMAL); // what it starts gets the same
-  const self = fileURLToPath(import.meta.url);
-  const version = () => fs.statSync(self, { throwIfNoEntry: false })?.mtimeMs;
+  if (!NodeFS.existsSync(catchup)) throw new Error(`${catchup} is missing`);
+  NodeOS.setPriority(NodeOS.constants.priority.PRIORITY_BELOW_NORMAL); // what it starts gets the same
+  const self = NodeURL.fileURLToPath(import.meta.url);
+  const version = () => NodeFS.statSync(self, { throwIfNoEntry: false })?.mtimeMs;
   const started = version();
   remember(projects, folder);
   while (version() === started) {
@@ -142,7 +144,7 @@ async function main([folder, catchup, ...words]) {
     await new Promise((done) => setTimeout(done, Math.max(0, next - Date.now())));
   }
   // Uninstalled: an old list would pass for the truth.
-  if (version() === undefined) fs.rmSync(join(folder, "work.json"), { force: true });
+  if (version() === undefined) NodeFS.rmSync(NodePath.join(folder, "work.json"), { force: true });
 }
 
 if (import.meta.main)
