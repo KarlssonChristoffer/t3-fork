@@ -35,6 +35,7 @@ const NO_REPLIES: QuickReplies = {};
 export const SETTINGS_KEY = "personal:quick-reply-settings:v1";
 export const DEFAULT_SETTINGS: QuickReplySettings = { enabled: true, models: {} };
 const ANSWER_MS = 90_000;
+const CLEAN_UP_MS = 7 * 24 * 60 * 60 * 1000;
 
 const readReplies = () => readLocalStorageValue(REPLIES_KEY, NO_REPLIES, QuickReplies);
 const updateReplies = (update: (replies: QuickReplies) => QuickReplies) =>
@@ -213,7 +214,11 @@ function withoutAttachments(
 
 async function finishLeftOvers(environmentId: EnvironmentId): Promise<void> {
   const leftOvers = Object.entries(readReplies()).filter(
-    ([, reply]) => !reply.deleted && reply.environmentId === environmentId,
+    ([, reply]) =>
+      !reply.deleted &&
+      reply.environmentId === environmentId &&
+      // A side chat the server never made cannot be deleted either.
+      Date.now() - reply.at < CLEAN_UP_MS,
   );
   await Promise.all(
     leftOvers.map(([id, reply]) =>

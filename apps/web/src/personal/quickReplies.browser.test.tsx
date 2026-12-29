@@ -143,7 +143,7 @@ it("deletes a side chat that a reload or a lost connection left behind", async (
     status: "done",
     text: "All good.",
     deleted: false,
-    at: 1,
+    at: Number.MAX_SAFE_INTEGER,
   };
   await using _app = await open(undefined, { [MESSAGE]: left });
   await expect.element(page.getByText("All good.")).toBeVisible();
