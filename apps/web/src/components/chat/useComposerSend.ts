@@ -127,6 +127,7 @@ import {
 } from "./composerSend.logic";
 import { useMultipleModelSend } from "./useMultipleModelSend";
 import type { SideChatMessage } from "./useSideChat";
+import { askQuickReply } from "../../personal/quickReplies";
 import {
   FORK_UNAVAILABLE,
   type ComposerDispatchMode,
@@ -1801,6 +1802,14 @@ export function useComposerSend(input: ComposerSendInput) {
         failure = startResult;
       } else {
         turnStartSucceeded = true;
+        if (phase === "running" && isServerThread) {
+          void askQuickReply({
+            threadRef: scopeThreadRef(environmentId, threadIdForSend),
+            messageId: messageIdForSend,
+            text: trimmed,
+            attachments: turnAttachmentsResult.value,
+          });
+        }
         const skillRefresh = skillReloadRefresh({
           prompt: trimmed,
           environmentId,

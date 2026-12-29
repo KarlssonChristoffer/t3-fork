@@ -145,6 +145,7 @@ import { confirmAndInstallLocalUpdate, downloadLocalUpdate } from "../sidebar/Si
 import { useUpdateEverythingRun } from "../sidebar/updateEverythingRun";
 import { awaitsTrackSwitch, channelSwitchLabel } from "../sidebar/updateEverything.logic";
 import { isHostedByThisApp } from "../sidebar/useUpdateEverything";
+import { QuickReplySettingsRows } from "../../personal/quickReplySettings";
 import { useOfferedUpdate } from "../../personal/sidebarUpdate";
 
 const RESPONSE_STREAMING_MODE_LABELS: Record<ResponseStreamingMode, string> = {
@@ -1525,6 +1526,7 @@ export function ChatSettingsPanel() {
             </Select>
           }
         />
+        <QuickReplySettingsRows />
       </SettingsSection>
 
       <SettingsSection id="side-threads" title={gt`Subagents and side chats`}>

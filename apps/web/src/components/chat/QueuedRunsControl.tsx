@@ -58,6 +58,7 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { AssistantCitationChip } from "./AssistantCitationChip";
 import { GuestMessageName } from "./guestMessageStyle";
+import { QuickReplyRow } from "../../personal/quickReplyRow";
 import { ModelMentionChip } from "./ModelMentionChip";
 import { TimelineRowTimestamp } from "./TimelineRowParts";
 import { FoldedMessageHeader, useScheduledTaskTitle } from "./TimelineUserMessageRow";
@@ -521,6 +522,7 @@ export function QueuedRunsControl({
                   </>
                 )}
               </QueuedMessage>
+              {item.messageId === null ? null : <QuickReplyRow messageId={item.messageId} />}
             </li>
           );
         })}

@@ -118,6 +118,7 @@ import {
   writeVideoSize,
 } from "./TimelineUserMessageRow.logic";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { QuickReplyRow } from "../../personal/quickReplyRow";
 
 // Drawn inside the media so dark screenshots keep an edge on the dark background.
 const MEDIA_EDGE_CLASS_NAME =
@@ -460,7 +461,10 @@ export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mes
       ) : resolveUserMessagePresentation(row.message).attribution === "automation" ? (
         <AutomationMessageRow row={row} note={note} />
       ) : (
-        <UserTimelineRow row={row} note={note} />
+        <>
+          <UserTimelineRow row={row} note={note} />
+          <QuickReplyRow messageId={row.message.id} />
+        </>
       )}
     </>
   );
