@@ -18,6 +18,7 @@ import { createPortal } from "react-dom";
 import { resolveShortcutCommand, type ShortcutMatchContext } from "~/keybindings";
 import {
   captureAssistantTextSelection,
+  voiceCitationAnchor,
   type AssistantCitationSourceAnchor,
 } from "~/lib/assistantTextSelection";
 import { isEditableFocused } from "~/lib/editableFocus";
@@ -223,7 +224,7 @@ export function AssistantSelectionToolbar({
     actionsRef.current?.cancel();
     setSelection(null);
   };
-  const cite = (event: MouseEvent<HTMLButtonElement>) => {
+  const cite = (event: MouseEvent<HTMLButtonElement>, dictate = false) => {
     let { sourceAnchor } = selection;
     // Keyboard activation reports detail 0. Keep the editor clear of a tapping finger.
     if (
@@ -236,7 +237,11 @@ export function AssistantSelectionToolbar({
         clickedAt: { x: event.clientX - source.left, y: event.clientY - source.top },
       };
     }
-    if (tooLong || !onCite?.(selection.citation, sourceAnchor)) return false;
+    if (
+      tooLong ||
+      !onCite?.(selection.citation, dictate ? voiceCitationAnchor(sourceAnchor) : sourceAnchor)
+    )
+      return false;
     view.getSelection()?.removeAllRanges();
     dismiss();
     return true;
@@ -261,6 +266,7 @@ export function AssistantSelectionToolbar({
       citeButtonRef={citeButtonRef}
       tooLong={tooLong}
       onCite={onCite && cite}
+      onVoiceCite={onCite && ((event) => cite(event, true))}
       onAskInSideChat={onAskInSideChat && askInSideChat}
       onRead={readable ? read : undefined}
       dismiss={dismiss}

@@ -2456,6 +2456,9 @@
   "c2c58c0234355f79": "Subagent",
   "19706e06b349f9c3": "Earlier steps are not shown.",
   "31534e5a9b2104e4": "No transcript yet.",
+  "aff8be65739d9246": "Stop recording",
+  "4fd2650e76e97386": "Transcribing",
+  "d5b1fb57ba11c531": "Play latest",
   "80495e728ff94d05": [["statusLabel"], ". It runs on its own and cannot take messages."],
   "5de8bd442d1af980": "Work",
   "43d4ed1d0f0b2b36": "Open parent",
@@ -3210,6 +3213,9 @@
   "1fb72ef67210fc7b": "Enter a name for this account.",
   "d9fa5c9ce5143da4": ["T3 Code uses the name ", ["name"], " for the provider itself. Choose another one for this account."],
   "964bf1f1730cb384": [["provider"], " isn't installed"],
+  "4bbb2b2e4b52717c": "Good",
+  "bdab004cd69f509e": "Needs work",
+  "30f6db03422ec848": "Comment",
   "a4656c0da1840e7b": ["Using ", ["names"], " requires ", ["providerName"], " ", ["version"], " or newer, but the claude-code Homebrew cask only has ", ["latestVersion"], ". Switch to the claude-code@latest cask: ", ["command"]],
   "20538d70a2b66a9f": [
     [

@@ -17,6 +17,8 @@ import {
 import { T, useGT, useMessages } from "gt-react";
 import { use, useState } from "react";
 import { type ChatMessage } from "../../types";
+import { playtestHeading } from "@t3tools/client-runtime/playtest";
+import { PlaytestCard } from "./PlaytestCard";
 import ChatMarkdown from "../ChatMarkdown";
 import { GitForkIcon, LayoutGridIcon, ReplyIcon } from "lucide-react";
 import { captureAssistantMessageOpening } from "~/lib/assistantTextSelection";
@@ -49,6 +51,10 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
   const text = liveText ?? row.message.text;
   const readAloudId = `${ctx.routeThreadKey}:${row.message.id}`;
   const emptyResponse = !row.message.streaming && text.trim().length === 0;
+  const build =
+    !row.message.streaming && ctx.threadRef && ctx.onCiteAssistantText
+      ? playtestHeading(text)
+      : null;
   const messageText = emptyResponse && !row.suppressEmptyResponse ? gt`(empty response)` : text;
 
   return (
@@ -73,8 +79,17 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             request={ctx.citationRequest}
             listRef={ctx.listRef}
           >
+            {build && ctx.threadRef && ctx.onCiteAssistantText ? (
+              <PlaytestCard
+                heading={build}
+                thread={ctx.threadRef}
+                messageId={row.message.id}
+                onCite={ctx.onCiteAssistantText}
+                onPlay={ctx.onPlayLatest}
+              />
+            ) : null}
             <ChatMarkdown
-              text={messageText}
+              text={build ? messageText.slice(build.length).trimStart() : messageText}
               // Adding offsets only at completion replaces static list HTML and clears selections.
               speechOffsets={ctx.readAloudEnabled && !emptyResponse}
               renderInsights

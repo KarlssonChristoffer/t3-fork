@@ -45,6 +45,8 @@ import {
 } from "@t3tools/contracts/auth";
 import { EnvironmentId, MessageId, ThreadId, type RunId } from "@t3tools/contracts/baseSchemas";
 import { isProviderNativeSubagentThread } from "@t3tools/contracts/orchestrationV2";
+import { playtestAction } from "@t3tools/client-runtime/playtest";
+import { PlaytestLaunch } from "./PlaytestActions";
 import type { ProjectScript } from "@t3tools/contracts/project";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import {
@@ -1273,6 +1275,12 @@ function ThreadRouteContent(
       terminalId: targetTerminalId,
     });
   };
+  const projectScripts = selectedThreadProject
+    ? resolveProjectScripts(
+        routeEnvironmentRuntime?.serverConfig?.settings ?? DEFAULT_SERVER_SETTINGS,
+        selectedThreadProject,
+      )
+    : [];
   const threadGitControlProps = {
     environmentId: environmentIdRaw ?? "",
     threadId: threadId ?? "",
@@ -1290,12 +1298,7 @@ function ThreadRouteContent(
       Boolean(selectedThreadProject?.workspaceRoot) && (canReadTerminal || canOperateTerminal),
     canOperateTerminal,
     canOpenFiles: Boolean(selectedThreadProject?.workspaceRoot),
-    projectScripts: selectedThreadProject
-      ? resolveProjectScripts(
-          routeEnvironmentRuntime?.serverConfig?.settings ?? DEFAULT_SERVER_SETTINGS,
-          selectedThreadProject,
-        )
-      : [],
+    projectScripts,
     terminalSessions: terminalMenuSessions,
     onOpenTerminal: handleOpenTerminal,
     onOpenNewTerminal: handleOpenNewTerminal,
@@ -1636,9 +1639,10 @@ function ThreadRouteContent(
     selectedThreadCreation?.message.creation?.workspaceMode === "worktree" ||
     selectedThreadDetail.runs.findLast((run) => run.workspacePreparation !== undefined)
       ?.workspacePreparation?.type === "worktree";
+  const playtest = canOperateTerminal ? playtestAction(projectScripts) : undefined;
   const serverConfig = routeEnvironmentRuntime?.serverConfig ?? null;
   return (
-    <>
+    <PlaytestLaunch value={playtest ? () => void handleRunProjectScript(playtest) : undefined}>
       {inspectorHeader}
       {!props.inspectorPresentation && inspectorContent ? (
         <Inspector
@@ -1774,7 +1778,7 @@ function ThreadRouteContent(
         onSubmitUserInput={requests.onSubmitUserInput}
         onDismissUserInput={requests.onDismissUserInput}
       />
-    </>
+    </PlaytestLaunch>
   );
 }
 

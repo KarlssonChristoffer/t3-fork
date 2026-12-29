@@ -445,6 +445,8 @@ import {
   ThreadMarkdownImageView,
 } from "./ThreadMarkdownImage";
 import { INLINE_SVG_DATA_URL } from "../../lib/svgDataUrl";
+import { playtestHeading } from "@t3tools/client-runtime/playtest";
+import { PlaytestActions } from "./PlaytestActions";
 import { ZoomableImagePressable } from "./ZoomableImagePressable";
 import { openSettings } from "../settings/settings-navigation";
 import { loopbackUrlForDevice } from "../browser/browserTabs";
@@ -2211,7 +2213,7 @@ type AssistantMessageRowProps = {
   readonly markdownLinkHandlers: MarkdownLinkHandlers;
   readonly renderMarkdownImage: MarkdownImageRenderer;
   readonly skills?: ReadonlyArray<SelectableMarkdownSkill>;
-  readonly onCiteAssistantText?: (citation: AssistantCitation) => void;
+  readonly onCiteAssistantText?: (citation: AssistantCitation) => boolean;
   readonly onUseArtifactTemplate?: (template: CodexArtifactTemplate) => void;
   readonly onPressPreview: (source: FilePreviewSource) => void;
   readonly onPlaybackStart: () => void;
@@ -2236,6 +2238,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
       : EMPTY_ASSISTANT_MESSAGE_TEXT_ATOM,
   );
   const renderedText = liveText ?? message.text;
+  const heading = message.streaming ? null : playtestHeading(renderedText);
   // Only an agent's reply holds a Codex question block; plans and reasoning stay as written.
   const shownMarkdown = useMemo(() => blankCodexQuestionFences(renderedText), [renderedText]);
   if (renderedText.trim().length === 0 && attachments.length === 0) {
@@ -2271,6 +2274,14 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
             readAloudReadable={showAssistantMeta}
           />
         </MarkdownImageAvailableWidthContext>
+      ) : null}
+      {heading && props.onCiteAssistantText ? (
+        <PlaytestActions
+          thread={props}
+          heading={heading}
+          messageId={message.id}
+          onQuote={props.onCiteAssistantText}
+        />
       ) : null}
       <MessageAttachmentList
         attachments={attachments}

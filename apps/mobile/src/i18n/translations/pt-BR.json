@@ -2456,6 +2456,9 @@
   "c2c58c0234355f79": "Subagente",
   "19706e06b349f9c3": "As etapas anteriores não são mostradas.",
   "31534e5a9b2104e4": "Nenhuma transcrição ainda.",
+  "aff8be65739d9246": "Parar gravação",
+  "4fd2650e76e97386": "Transcrevendo",
+  "d5b1fb57ba11c531": "Jogar a versão mais recente",
   "80495e728ff94d05": [["statusLabel"], ". Ele roda por conta própria e não aceita mensagens."],
   "5de8bd442d1af980": "Trabalho",
   "43d4ed1d0f0b2b36": "Abrir thread pai",
@@ -3216,6 +3219,9 @@
   "1fb72ef67210fc7b": "Informe um nome para esta conta.",
   "d9fa5c9ce5143da4": ["O T3 Code usa o nome ", ["name"], " para o próprio provedor. Escolha outro para esta conta."],
   "964bf1f1730cb384": [["provider"], " não está instalado"],
+  "4bbb2b2e4b52717c": "Bom",
+  "bdab004cd69f509e": "Precisa melhorar",
+  "30f6db03422ec848": "Comentário",
   "a4656c0da1840e7b": ["Usar ", ["names"], " requer ", ["providerName"], " ", ["version"], " ou mais recente, mas o cask claude-code do Homebrew só tem ", ["latestVersion"], ". Mude para o cask claude-code@latest: ", ["command"]],
   "20538d70a2b66a9f": [
     [

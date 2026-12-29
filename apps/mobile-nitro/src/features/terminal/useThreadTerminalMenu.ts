@@ -25,6 +25,7 @@ import {
   environmentThreadShells,
   projectAtomOrNone,
 } from "../../state/threads.ts";
+import { playtestAction } from "@t3tools/client-runtime/playtest";
 import type { MenuItem } from "../../ui/NavigationBar.tsx";
 import { msg } from "gt-i18n";
 import {
@@ -49,7 +50,7 @@ export function useThreadTerminalMenu(input: {
   readonly threadRef: ScopedThreadRef;
   readonly navigation: StackNavigationProp<DetailRoutes>;
   readonly onOpenTerminal?: (terminalId?: string) => void;
-}): ReadonlyArray<MenuItem> {
+}): { items: ReadonlyArray<MenuItem>; play: (() => void) | undefined } {
   const { threadRef, navigation } = input;
   const { environmentId, threadId } = threadRef;
   const m = useMessages();
@@ -64,7 +65,8 @@ export function useThreadTerminalMenu(input: {
   const settings = useAtomValue(serverEnvironment.configValueAtom(environmentId))?.settings;
   const { sessions } = useKnownTerminalSessions({ environmentId, threadId });
   const workspaceRoot = project?.workspaceRoot ?? null;
-  if (workspaceRoot === null || project === null || (!canRead && !canOperate)) return [];
+  if (workspaceRoot === null || project === null || (!canRead && !canOperate))
+    return { items: [], play: undefined };
 
   const menuSessions = buildTerminalMenuSessions(
     { knownSessions: sessions ?? [], workspaceRoot },
@@ -115,7 +117,8 @@ export function useThreadTerminalMenu(input: {
   };
 
   const scripts = settings === undefined ? [] : resolveProjectScripts(settings, project);
-  return [
+  const playtest = canOperate ? playtestAction(scripts) : undefined;
+  const items: ReadonlyArray<MenuItem> = [
     ...menuSessions.map((session) => ({
       id: `terminal-session:${session.terminalId}`,
       title: session.displayLabel,
@@ -158,4 +161,5 @@ export function useThreadTerminalMenu(input: {
       onPress: () => runScript(script),
     })),
   ];
+  return { items, play: playtest ? () => runScript(playtest) : undefined };
 }

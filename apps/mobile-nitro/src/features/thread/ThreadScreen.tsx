@@ -683,7 +683,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
         }
       : {}),
   });
-  const terminalMenuItems = useThreadTerminalMenu({
+  const { items: terminalMenuItems, play } = useThreadTerminalMenu({
     threadRef,
     navigation,
     ...(canUseInspectorColumn
@@ -1429,6 +1429,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
               })}
         />
         <ThreadTimelinePane
+          play={play}
           threadRef={threadRef}
           guestShare={guestShare}
           shellPreparing={shell?.runtime?.status === "preparing"}
@@ -1524,6 +1525,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
 }
 
 interface ThreadTimelinePaneProps {
+  readonly play: (() => void) | undefined;
   readonly threadRef: ScopedThreadRef;
   readonly guestShare: ReturnType<typeof useThreadGuestShare>;
   readonly shellPreparing: boolean;
@@ -2087,6 +2089,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
       workspaceRoot: cwd,
       canQuote,
       canQuoteBase,
+      play: props.play,
       onQuote: (citation) => insertComposerCitation(threadRef, citation),
       copyWorkRow: (request, onCopied) => {
         let coordinator = workRowCopyRef.current;
@@ -2126,7 +2129,17 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
           input: { threadId },
         }),
     }),
-    [canQuote, canQuoteBase, cwd, environmentId, foldExpansion, openAgents, threadId, threadRef],
+    [
+      props.play,
+      canQuote,
+      canQuoteBase,
+      cwd,
+      environmentId,
+      foldExpansion,
+      openAgents,
+      threadId,
+      threadRef,
+    ],
   );
 
   const timeline = useMemo(

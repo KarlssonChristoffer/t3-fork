@@ -78,3 +78,13 @@ Import `t3.json` scripts or define local actions in **Settings → Projects → 
 | `autoOpenPreview`     | Automatically opens the browser panel at `previewUrl` on script start.                                                                                                                        |
 
 > Note: In multi-repo projects, only the project folder's `t3.json` is read—nested repo `t3.json` files are ignored.
+
+## Playtest builds
+
+In **Settings ? Projects ? Actions**, create one action named `Play latest build`. Set its command to your trusted launcher. Use an absolute path if every worktree shares a combined build. The game runs on the machine hosting the project, even when you click from another device.
+
+Ask your agent to start each build announcement with `Playtest 457928a` on its own line, replacing the example with the build's lowercase Git hash (7 to 40 characters). Put test instructions below it. A completed reply with that heading shows playtest controls.
+
+**Play latest** runs the configured action. It can launch a newer build than the one in an old message. Leave feedback on the announcement for the build you actually played. Choose **Good**, **Needs work**, **Bug**, or **Comment** to dictate a note. Save adds a citation to your draft. You can edit or remove it and collect several notes before sending the message yourself.
+
+On desktop and web, select text in an assistant reply and click the microphone next to **Cite** to dictate a comment on that selection.

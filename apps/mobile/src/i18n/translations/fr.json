@@ -2456,6 +2456,9 @@
   "c2c58c0234355f79": "Sous-agent",
   "19706e06b349f9c3": "Les étapes précédentes ne sont pas affichées.",
   "31534e5a9b2104e4": "Pas encore de transcription.",
+  "aff8be65739d9246": "Arrêter l’enregistrement",
+  "4fd2650e76e97386": "Transcription en cours",
+  "d5b1fb57ba11c531": "Jouer à la dernière version",
   "80495e728ff94d05": [["statusLabel"], ". Il travaille seul et ne peut pas recevoir de messages."],
   "5de8bd442d1af980": "Travail",
   "43d4ed1d0f0b2b36": "Ouvrir le parent",
@@ -3216,6 +3219,9 @@
   "1fb72ef67210fc7b": "Saisissez un nom pour ce compte.",
   "d9fa5c9ce5143da4": ["T3 Code utilise le nom ", ["name"], " pour le fournisseur lui-même. Choisissez-en un autre pour ce compte."],
   "964bf1f1730cb384": [["provider"], " n’est pas installé"],
+  "4bbb2b2e4b52717c": "Bien",
+  "bdab004cd69f509e": "À améliorer",
+  "30f6db03422ec848": "Commentaire",
   "a4656c0da1840e7b": [["names"], " nécessite ", ["providerName"], " ", ["version"], " ou une version plus récente, mais le cask Homebrew claude-code ne propose que ", ["latestVersion"], ". Passe au cask claude-code@latest : ", ["command"]],
   "20538d70a2b66a9f": [
     [

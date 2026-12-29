@@ -50,6 +50,7 @@ export function AssistantCitationCommentEditor({
   citation,
   inputRef,
   speechTarget,
+  takeDictationRequest,
   onSubmit,
   onSubmitAndSend,
   onCancel,
@@ -59,6 +60,7 @@ export function AssistantCitationCommentEditor({
 }: {
   citation: AssistantCitation;
   inputRef?: RefObject<HTMLTextAreaElement | null>;
+  takeDictationRequest?: (() => boolean) | undefined;
   speechTarget?: AssistantCitationSpeechTarget | undefined;
   onSubmit: (comment: string) => boolean;
   onSubmitAndSend?: (comment: string) => boolean;
@@ -106,6 +108,28 @@ export function AssistantCitationCommentEditor({
     textareaRef,
     onTextChange: updateComment,
   });
+  const { start, available, busyElsewhere } = speech;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- consume the originating mic click once after the recording target mounts
+  useEffect(() => {
+    if (!takeDictationRequest) return;
+    if (busyElsewhere || comment !== (citation.comment ?? "")) {
+      takeDictationRequest();
+      return;
+    }
+    if (available && takeDictationRequest()) {
+      const field = textareaRef.current;
+      field?.setSelectionRange(field.value.length, field.value.length);
+      void start();
+    }
+  }, [
+    takeDictationRequest,
+    available,
+    busyElsewhere,
+    start,
+    textareaRef,
+    comment,
+    citation.comment,
+  ]);
   const setupOpen = speech.setup.open;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the citation popover open while the voice setup dialog owns focus
   useEffect(() => {
@@ -180,7 +204,11 @@ export function AssistantCitationCommentEditor({
           ref={textareaRef}
           readOnly={speech.freezesEditor}
           aria-label={gt`Comment on selected text`}
-          aria-description={gt`Enter to save the citation comment; Command/Ctrl+Enter to save and send; Shift+Enter for a new line.`}
+          aria-description={
+            !onSubmitAndSend
+              ? gt`Enter to save the citation comment. Shift+Enter for a new line.`
+              : gt`Enter to save the citation comment; Command/Ctrl+Enter to save and send; Shift+Enter for a new line.`
+          }
           aria-invalid={commentTooLong || undefined}
           placeholder={gt`Add an optional comment...`}
           rows={2}
@@ -206,7 +234,7 @@ export function AssistantCitationCommentEditor({
               event.keyCode !== 229
             ) {
               event.preventDefault();
-              if (event.metaKey || event.ctrlKey) {
+              if (canSend && (event.metaKey || event.ctrlKey)) {
                 submitAndSend();
               } else {
                 submit();

@@ -132,16 +132,19 @@ import {
 } from "./MessageAttachments.tsx";
 import { SubagentProviderMark, useSubagentProvider, SubagentStatusDot } from "./SubagentMeta.tsx";
 import { resolveSubagentRowPresentation } from "./threadAgentsPresentation.ts";
+import { playtestHeading } from "@t3tools/client-runtime/playtest";
+import { PlaytestActions } from "./PlaytestActions.tsx";
 import { useTimelineEmbedWidth } from "./embedWidth.ts";
 import { type WorktreeSetupCardProps, WorktreeSetupFoldChip } from "./WorktreeSetupCard.tsx";
 
 /** What a row needs from the screen besides its own entry: toggles, copy and history. */
 export interface TimelineActions {
+  readonly play?: (() => void) | undefined;
   readonly threadRef: ScopedThreadRef;
   readonly workspaceRoot: string | null;
   readonly canQuote: boolean;
   readonly canQuoteBase: boolean;
-  readonly onQuote: (citation: AssistantCitation) => void;
+  readonly onQuote: (citation: AssistantCitation) => boolean;
   readonly copyWorkRow: (
     request: Omit<WorkRowCopyRequest, "fetchTurnItem">,
     onCopied?: (rowId: string) => void,
@@ -968,7 +971,7 @@ const AssistantMessage = memo(function AssistantMessage(props: {
 }) {
   const theme = useTheme();
   const m = useMessages();
-  const { threadRef, workspaceRoot, canQuote, onQuote } = useActions();
+  const { threadRef, workspaceRoot, canQuote, onQuote, play } = useActions();
   const { message } = props.entry;
   const embedWidth = useTimelineEmbedWidth();
   const views = useState(() => new Map<string, NativeView>())[0];
@@ -980,6 +983,7 @@ const AssistantMessage = memo(function AssistantMessage(props: {
   );
   const onCite = useCiteSelection(message.id);
   const text = liveText ?? message.text;
+  const heading = message.streaming ? null : playtestHeading(text);
   const shownText = useMemo(() => blankCodexQuestionFences(text), [text]);
   const attachments = message.attachments ?? [];
   const hasText = text.trim().length > 0;
@@ -995,6 +999,15 @@ const AssistantMessage = memo(function AssistantMessage(props: {
           mediaSizes={message.mediaSizes}
           onCite={onCite}
           reply={message.projectedItem}
+        />
+      ) : null}
+      {heading && canQuote ? (
+        <PlaytestActions
+          heading={heading}
+          thread={threadRef}
+          messageId={message.id}
+          onQuote={onQuote}
+          play={play}
         />
       ) : null}
       {attachments.map((attachment) =>

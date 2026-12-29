@@ -15,12 +15,29 @@ import {
 export type { AssistantTextSelector } from "@t3tools/shared/assistantCitations";
 
 export type AssistantCitationSourceAnchor = {
+  takeDictationRequest?: () => boolean;
   source: HTMLElement;
   range: Range;
   viewport: HTMLElement;
   /** Where Cite was clicked, relative to `source`. */
   clickedAt?: { x: number; y: number };
 };
+
+// The editor may remount while a citation is open. One gesture authorizes one start.
+export function voiceCitationAnchor(
+  anchor: AssistantCitationSourceAnchor,
+): AssistantCitationSourceAnchor {
+  const expires = performance.now() + 3000;
+  let pending = true;
+  return {
+    ...anchor,
+    takeDictationRequest: () => {
+      const start = pending && performance.now() <= expires;
+      pending = false;
+      return start;
+    },
+  };
+}
 
 export function findAssistantCitationSourceAnchor(
   document: Document,

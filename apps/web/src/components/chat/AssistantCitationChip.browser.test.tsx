@@ -9,9 +9,12 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
-import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
+import {
+  voiceCitationAnchor,
+  type AssistantCitationSourceAnchor,
+} from "~/lib/assistantTextSelection";
 import "~/index.css";
-import { act, render } from "../../../test/render";
+import { act, render, stubGlobal } from "../../../test/render";
 import {
   ComposerPromptEditorTiptap,
   type ComposerPromptEditorHandle,
@@ -121,6 +124,7 @@ vi.mock(import("@tanstack/react-router"), async (importOriginal) => ({
   Link: (({ children }: { children: ReactNode }) => <a>{children}</a>) as never,
 }));
 
+import { PlaytestCard } from "./PlaytestCard";
 import { AssistantCitationChip } from "./AssistantCitationChip";
 
 const citation = {
@@ -137,6 +141,19 @@ const citation = {
 
 // The mocked source observer is shared, so every test starts by resetting it.
 function setup() {
+  // Windows WebKit lacks the media capabilities checked before reaching the simulated recorder.
+  const worklet =
+    typeof AudioWorkletNode === "undefined" ? stubGlobal("AudioWorkletNode", vi.fn()) : null;
+  const media =
+    typeof navigator.mediaDevices?.getUserMedia === "function"
+      ? null
+      : stubGlobal(
+          "navigator",
+          new Proxy(navigator, {
+            get: (target, key) =>
+              key === "mediaDevices" ? { getUserMedia: vi.fn() } : Reflect.get(target, key, target),
+          }),
+        );
   mocks.observeSource.mockReset().mockReturnValue(mocks.dispose);
   mocks.dispose.mockClear();
   mocks.transcript = null;
@@ -146,7 +163,14 @@ function setup() {
   const range = document.createRange();
   range.selectNodeContents(source);
   const sourceAnchor = { source, range, viewport: document.body } as AssistantCitationSourceAnchor;
-  return { sourceAnchor, [Symbol.dispose]: () => source.remove() };
+  return {
+    sourceAnchor,
+    [Symbol.dispose]: () => {
+      source.remove();
+      media?.[Symbol.dispose]();
+      worklet?.[Symbol.dispose]();
+    },
+  };
 }
 
 function mount(
@@ -367,6 +391,103 @@ describe("citation comment voice persistence across thread switches", () => {
       </>
     );
   }
+
+  it("keeps the configured launch separate from feedback and cites the displayed build", async () => {
+    const onPlay = vi.fn();
+    const onCite = vi.fn(() => true);
+    await using _screen = await render(
+      <div data-assistant-citation-viewport="">
+        <div
+          data-assistant-citation-source={citation.messageId}
+          data-assistant-citation-environment={citation.environmentId}
+          data-assistant-citation-thread={citation.threadId}
+        >
+          <PlaytestCard
+            heading="Playtest 457928a"
+            thread={citation}
+            messageId={citation.messageId}
+            onCite={onCite}
+            onPlay={onPlay}
+          />
+        </div>
+      </div>,
+    );
+    expect(onPlay).not.toHaveBeenCalled();
+    await clickButton("Play latest");
+    expect(onPlay).toHaveBeenCalledExactlyOnceWith();
+    expect(onCite).not.toHaveBeenCalled();
+    const bug = [...document.querySelectorAll("button")].find((button) =>
+      button.textContent?.endsWith("Bug"),
+    );
+    await act(async () => bug!.click());
+    expect(onCite).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        text: "Playtest 457928a",
+        comment: "Bug",
+        messageId: citation.messageId,
+      }),
+      expect.objectContaining({ takeDictationRequest: expect.any(Function) }),
+    );
+    expect(onPlay).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a reopened build note draft-only even on Ctrl+Enter", async () => {
+    const onSave = vi.fn(() => true);
+    const onSaveAndSend = vi.fn(() => true);
+    await using _screen = await render(
+      <AssistantCitationChip
+        citation={{ ...citation, text: "Playtest 457928a", end: 16, comment: "Bug" }}
+        commentEditor={{ open: true, onOpenChange: () => {}, onSave, onSaveAndSend }}
+      />,
+    );
+    await typeComment("Bug in the second car");
+    await act(async () => {
+      textarea()!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }),
+      );
+    });
+    expect(onSaveAndSend).not.toHaveBeenCalled();
+    expect(onSave).toHaveBeenCalledExactlyOnceWith("Bug in the second car");
+  });
+
+  it("starts voice citations once and only saves the transcript to the draft", async () => {
+    using source = setup();
+    chooseAudioDestination({
+      kind: "environment",
+      environmentId: EnvironmentId.make("environment"),
+    });
+    const finishTranscript = deferTranscript();
+    const onSave = vi.fn(() => true);
+    const onSaveAndSend = vi.fn(() => true);
+    const anchor = voiceCitationAnchor(source.sourceAnchor);
+    await using _screen = await render(
+      <AssistantCitationChip
+        citation={citation}
+        commentEditor={{
+          open: true,
+          sourceAnchor: anchor,
+          onOpenChange: () => {},
+          onSave,
+          onSaveAndSend,
+        }}
+      />,
+    );
+    await vi.waitFor(() =>
+      expect(document.querySelector('button[aria-label="Stop voice input"]')).not.toBeNull(),
+    );
+    expect(anchor.takeDictationRequest?.()).toBe(false);
+    expect(
+      [...document.querySelectorAll("button")].some((button) =>
+        button.textContent?.startsWith("Send"),
+      ),
+    ).toBe(false);
+    await act(async () =>
+      document.querySelector<HTMLButtonElement>("[data-citation-save]")!.click(),
+    );
+    await finishTranscript("Engine goes silent");
+    await vi.waitFor(() => expect(onSave).toHaveBeenCalledExactlyOnceWith("Engine goes silent"));
+    expect(onSaveAndSend).not.toHaveBeenCalled();
+  });
 
   it("preserves an in-flight citation comment transcript on thread A after switching to thread B", async () => {
     using source = setup();

@@ -2456,6 +2456,9 @@
   "c2c58c0234355f79": "Subagent",
   "19706e06b349f9c3": "Wcześniejsze kroki nie są wyświetlane.",
   "31534e5a9b2104e4": "Brak transkrypcji.",
+  "aff8be65739d9246": "Zatrzymaj nagrywanie",
+  "4fd2650e76e97386": "Transkrypcja",
+  "d5b1fb57ba11c531": "Zagraj w najnowszą wersję",
   "80495e728ff94d05": [["statusLabel"], ". Działa samodzielnie i nie może odbierać wiadomości."],
   "5de8bd442d1af980": "Praca",
   "43d4ed1d0f0b2b36": "Otwórz nadrzędny",
@@ -3219,6 +3222,9 @@
   "1fb72ef67210fc7b": "Wprowadź nazwę dla tego konta.",
   "d9fa5c9ce5143da4": ["T3 Code używa nazwy ", ["name"], " dla samego dostawcy. Wybierz inną dla tego konta."],
   "964bf1f1730cb384": [["provider"], " nie jest zainstalowany"],
+  "4bbb2b2e4b52717c": "Dobrze",
+  "bdab004cd69f509e": "Do poprawy",
+  "30f6db03422ec848": "Komentarz",
   "a4656c0da1840e7b": ["Używanie ", ["names"], " wymaga ", ["providerName"], " ", ["version"], " lub nowszego, ale beczka Homebrew claude-code ma tylko ", ["latestVersion"], ". Przejdź na beczkę claude-code@latest: ", ["command"]],
   "20538d70a2b66a9f": [
     [
