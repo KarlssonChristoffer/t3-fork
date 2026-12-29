@@ -23,7 +23,7 @@ import {
   threadWithHistory,
 } from "../../test/fakeEnvironment";
 import { openApp } from "../../test/openApp";
-import { askQuickReply, isQuickReplyThread, SETTINGS_KEY } from "./quickReplies";
+import { askQuickReply, isQuickReplyThread, REPLIES_KEY, SETTINGS_KEY } from "./quickReplies";
 
 // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the app has no other seam for its login and socket, as in Sidebar.search.browser.test.tsx
 vi.mock("~/environments/primary/auth", { spy: true });
@@ -40,10 +40,11 @@ vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (i
 const main = threadWithHistory("main", 1);
 const MESSAGE = MessageId.make("main-user-0");
 
-async function open(settings?: unknown) {
+async function open(settings?: unknown, replies?: unknown) {
   await using stack = new AsyncDisposableStack();
   localStorage.clear();
   if (settings !== undefined) localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  if (replies !== undefined) localStorage.setItem(REPLIES_KEY, JSON.stringify(replies));
   stack.use(installFakeEnvironment([main], { acceptCommands: true }));
   stack.use(
     vi
@@ -61,6 +62,7 @@ const ask = (text = "How is it going?") =>
     threadRef: scopeThreadRef(ENVIRONMENT_ID, main.id),
     messageId: MESSAGE,
     text,
+    context: { version: 1, records: [{ kind: "quote" }, { attachmentId: "image" }] as never },
     attachments: [],
   });
 const sent = <T extends OrchestrationV2Command["type"]>(type: T) =>
@@ -115,12 +117,32 @@ it("shows a side chat's answer under the message, and leaves no side chat behind
   });
   // A title here makes the server ask a model for a better one.
   expect(question.titleSeed).toBeUndefined();
+  // An attachment belongs to the message it was sent with.
+  expect(question.context?.records).toEqual([{ kind: "quote" }]);
   expect(isQuickReplyThread(question.threadId)).toBe(true);
 
   await vi.waitFor(() => answer(question.threadId, question.messageId, "Two of three are done."));
   await asked;
   await expect.element(page.getByText("Two of three are done.")).toBeVisible();
   expect(sent("thread.delete")).toMatchObject({ threadId: question.threadId });
+});
+
+it("deletes a side chat that a reload or a lost connection left behind", async () => {
+  const left = {
+    environmentId: ENVIRONMENT_ID,
+    sideThreadId: "left-behind",
+    questionId: "question",
+    status: "done",
+    text: "All good.",
+    deleted: false,
+    at: 1,
+  };
+  await using _app = await open(undefined, { [MESSAGE]: left });
+  await expect.element(page.getByText("All good.")).toBeVisible();
+  await vi.waitFor(() => expect(sent("thread.delete")).toMatchObject({ threadId: "left-behind" }));
+  await vi.waitFor(() =>
+    expect(JSON.parse(localStorage.getItem(REPLIES_KEY)!)[MESSAGE].deleted).toBe(true),
+  );
 });
 
 it("asks nothing when it is off, or for a command", async () => {

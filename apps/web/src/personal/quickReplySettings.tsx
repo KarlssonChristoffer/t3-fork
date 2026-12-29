@@ -58,7 +58,11 @@ function ModelRow(props: {
       devicePreference
       title={title}
       description="Writes the quick replies. The working agent keeps its own model."
-      status={selection && !shown ? "This provider is no longer there. Pick another model." : null}
+      status={
+        selection && !(shown?.enabled && shown.isAvailable)
+          ? "This provider is off or no longer there. Pick another model."
+          : null
+      }
       resetAction={
         selection ? (
           <SettingResetButton

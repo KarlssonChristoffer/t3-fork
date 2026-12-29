@@ -19,6 +19,8 @@ const QuickReply = Schema.Struct({
   questionId: MessageId,
   status: Schema.Literals(["pending", "done", "failed"]),
   text: Schema.String,
+  /** Whether the side chat is gone. Until then every new connection tries again to delete it. */
+  deleted: Schema.Boolean,
   at: Schema.Number,
 });
 export type QuickReply = typeof QuickReply.Type;
@@ -67,15 +69,31 @@ type Answer =
   | { readonly status: "done"; readonly text: string }
   | typeof FAILED;
 
+/** T3 lets an agent use T3's own tools without asking, also in Supervised mode. */
+const LOOKS_UP = /t3_thread_(read|list|search)$/;
+
+function doesWork(item: OrchestrationV2ThreadProjection["turnItems"][number]): boolean {
+  if (item.type === "dynamic_tool") {
+    const name = item.toolName ?? "";
+    return name.includes("t3-code") && !LOOKS_UP.test(name);
+  }
+  return ["command_execution", "file_change", "subagent"].includes(item.type);
+}
+
 /** What the side chat has answered so far. Only its last message counts: earlier ones lead up to it. */
 export function readAnswer(
-  thread: Pick<OrchestrationV2ThreadProjection, "runs" | "turnItems">,
+  thread: Pick<OrchestrationV2ThreadProjection, "runs" | "runtimeRequests" | "turnItems">,
   questionId: MessageId,
 ): Answer {
   const run = thread.runs.find((candidate) => candidate.userMessageId === questionId);
   if (run === undefined) return { status: "pending" };
-  // It waits for permission to do something it was told not to do.
-  if (run.status === "waiting") return FAILED;
+  // It was told to only answer. Failing here deletes it, which also stops it.
+  if (
+    thread.runtimeRequests.some((request) => request.status === "pending") ||
+    thread.turnItems.some((item) => item.runId === run.id && doesWork(item))
+  ) {
+    return FAILED;
+  }
   if (run.completedAt === null) return { status: "pending" };
   const last = thread.turnItems.findLast(
     (item) => item.type === "assistant_message" && item.runId === run.id,

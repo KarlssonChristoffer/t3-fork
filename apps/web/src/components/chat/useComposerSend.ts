@@ -1802,11 +1802,12 @@ export function useComposerSend(input: ComposerSendInput) {
         failure = startResult;
       } else {
         turnStartSucceeded = true;
-        if (phase === "running" && isServerThread) {
+        if (phase === "running" && isServerThread && trimmed !== "") {
           void askQuickReply({
             threadRef: scopeThreadRef(environmentId, threadIdForSend),
             messageId: messageIdForSend,
-            text: trimmed,
+            text: messageTextForSend,
+            context: outgoingMessageContext,
             attachments: turnAttachmentsResult.value,
           });
         }

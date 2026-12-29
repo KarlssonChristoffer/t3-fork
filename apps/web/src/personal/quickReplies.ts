@@ -1,5 +1,6 @@
 import { type EnvironmentId, MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { type AtomCommand, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
@@ -15,6 +16,7 @@ import {
 import { newMessageId, newThreadId } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readThreadShell, waitForThreadShell } from "../state/entities";
+import { environmentSummaries } from "../state/presentation";
 import { serverEnvironment } from "../state/server";
 import { environmentThreadDetails, threadEnvironment } from "../state/threads";
 import { waitForAtomValue } from "../state/waitForAtomValue";
@@ -28,7 +30,7 @@ import {
   withReply,
 } from "./quickReplies.logic";
 
-const REPLIES_KEY = "personal:quick-replies:v1";
+export const REPLIES_KEY = "personal:quick-replies:v1";
 const NO_REPLIES: QuickReplies = {};
 export const SETTINGS_KEY = "personal:quick-reply-settings:v1";
 export const DEFAULT_SETTINGS: QuickReplySettings = { enabled: true, models: {} };
@@ -77,19 +79,46 @@ async function waitForAnswer(reply: QuickReply): Promise<Finished> {
   return answer;
 }
 
-async function finish(messageId: MessageId, reply: QuickReply, end: Finished): Promise<void> {
-  updateReplies((replies) => withReply(replies, messageId, { ...reply, ...end }));
-  // Also stops an answer that took too long.
-  await run(threadEnvironment.delete, {
-    environmentId: reply.environmentId,
-    input: { threadId: reply.sideThreadId },
+/** Deleting also stops an answer that took too long. */
+async function deleteSideChat(messageId: MessageId, reply: QuickReply): Promise<void> {
+  const { environmentId, sideThreadId: threadId } = reply;
+  const deleted = await run(threadEnvironment.delete, { environmentId, input: { threadId } });
+  if (deleted._tag === "Failure") return;
+  updateReplies((replies) => {
+    const current = replies[messageId];
+    return current ? withReply(replies, messageId, { ...current, deleted: true }) : replies;
   });
+}
+
+async function finish(messageId: MessageId, reply: QuickReply, end: Finished): Promise<void> {
+  // Another tab may have finished it already, and would then be right.
+  updateReplies((replies) =>
+    replies[messageId]?.status === "done"
+      ? replies
+      : withReply(replies, messageId, { ...reply, ...end }),
+  );
+  await deleteSideChat(messageId, reply);
+}
+
+const busy = new Set<ThreadId>();
+
+/** One tab looks after a side chat at a time. The next one takes over when that tab is closed. */
+async function exclusively(threadId: ThreadId, work: () => Promise<void>): Promise<void> {
+  if (busy.has(threadId)) return;
+  busy.add(threadId);
+  try {
+    // A page over plain http has no locks.
+    if (navigator.locks) await navigator.locks.request(`personal:quick-reply:${threadId}`, work);
+    else await work();
+  } finally {
+    busy.delete(threadId);
+  }
 }
 
 async function sendQuestion(
   sourceThreadId: ThreadId,
   reply: QuickReply,
-  prompt: string,
+  message: { readonly text: string; readonly context?: OrchestrationMessageContext },
   modelSelection: ModelSelection | undefined,
 ): Promise<boolean> {
   const { environmentId, sideThreadId: threadId, questionId } = reply;
@@ -100,7 +129,7 @@ async function sendQuestion(
   });
   if (forked._tag === "Failure") return false;
   if (!(await waitForThreadShell(scopeThreadRef(environmentId, threadId)))) return false;
-  // It has to ask before it changes anything, and `readAnswer` gives up when it asks.
+  // It has to ask before it changes files or runs most commands, and `readAnswer` gives up then.
   const runtimeMode = "approval-required";
   const createdAt = new Date().toISOString();
   const mode = await run(threadEnvironment.setRuntimeMode, {
@@ -113,7 +142,7 @@ async function sendQuestion(
     environmentId,
     input: {
       threadId,
-      message: { messageId: questionId, role: "user", text: prompt, attachments: [] },
+      message: { messageId: questionId, role: "user", ...message, attachments: [] },
       ...(modelSelection === undefined ? {} : { modelSelection }),
       runtimeMode,
       interactionMode: "default",
@@ -144,6 +173,7 @@ export async function askQuickReply(input: {
   readonly threadRef: ScopedThreadRef;
   readonly messageId: MessageId;
   readonly text: string;
+  readonly context: OrchestrationMessageContext | undefined;
   readonly attachments: ReadonlyArray<unknown>;
 }): Promise<void> {
   const settings = readLocalStorageValue(SETTINGS_KEY, DEFAULT_SETTINGS, QuickReplySettings);
@@ -156,27 +186,61 @@ export async function askQuickReply(input: {
     questionId: newMessageId(),
     status: "pending",
     text: "",
+    deleted: false,
     at: Date.now(),
   };
   updateReplies((replies) => withReply(replies, input.messageId, reply));
-  const sent = await sendQuestion(
-    threadId,
-    reply,
-    quickReplyPrompt({ text: input.text, attachments: input.attachments.length }),
-    settings.models[environmentId],
-  );
-  await finish(input.messageId, reply, sent ? await waitForAnswer(reply) : FAILED);
+  const text = quickReplyPrompt({ text: input.text, attachments: input.attachments.length });
+  const context = withoutAttachments(input.context);
+  await exclusively(reply.sideThreadId, async () => {
+    const sent = await sendQuestion(
+      threadId,
+      reply,
+      context === undefined ? { text } : { text, context },
+      settings.models[environmentId],
+    );
+    await finish(input.messageId, reply, sent ? await waitForAnswer(reply) : FAILED);
+  });
 }
 
-const resumed = new Set<EnvironmentId>();
+/** Attachments belong to the message they were sent with. Quotes and other text can go along. */
+function withoutAttachments(
+  context: OrchestrationMessageContext | undefined,
+): OrchestrationMessageContext | undefined {
+  const records = context?.records.filter((record) => !("attachmentId" in record));
+  return context === undefined || !records?.length ? undefined : { ...context, records };
+}
 
-/** Finishes what a reload cut off, or its side chats would stay behind. */
-export function resumeQuickReplies(environmentId: EnvironmentId): void {
-  if (resumed.has(environmentId)) return;
-  resumed.add(environmentId);
-  for (const [messageId, reply] of Object.entries(readReplies())) {
-    if (reply.status === "pending" && reply.environmentId === environmentId) {
-      void waitForAnswer(reply).then((end) => finish(MessageId.make(messageId), reply, end));
-    }
-  }
+async function finishLeftOvers(environmentId: EnvironmentId): Promise<void> {
+  const leftOvers = Object.entries(readReplies()).filter(
+    ([, reply]) => !reply.deleted && reply.environmentId === environmentId,
+  );
+  await Promise.all(
+    leftOvers.map(([id, reply]) =>
+      exclusively(reply.sideThreadId, async () => {
+        const messageId = MessageId.make(id);
+        const current = readReplies()[id];
+        if (current === undefined || current.deleted) return;
+        if (current.status === "pending") {
+          await finish(messageId, current, await waitForAnswer(current));
+        } else {
+          await deleteSideChat(messageId, current);
+        }
+      }),
+    ),
+  );
+}
+
+/** On every new connection: finishes what a reload or a lost connection cut off. */
+export function startQuickReplies(): void {
+  let connected: ReadonlyArray<EnvironmentId> = [];
+  appAtomRegistry.subscribe(
+    environmentSummaries.connectedEnvironmentIdsAtom,
+    (ids) => {
+      const added = ids.filter((id) => !connected.includes(id));
+      connected = ids;
+      for (const id of added) void finishLeftOvers(id);
+    },
+    { immediate: true },
+  );
 }
