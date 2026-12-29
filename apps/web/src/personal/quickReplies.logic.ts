@@ -49,7 +49,7 @@ export function quickReplyPrompt(input: {
     "- Do not use any tools, and do not start, change or continue any work.",
     "- A question: answer it from the conversation you can see. If the answer is not there, say so. Never guess.",
     "- A request or correction: say briefly how you understood it, and that the working agent will get it. Never say that it is done, or promise when it will be.",
-    "- You are not the working agent and cannot see what it is doing right now. Do not speak as if you were it.",
+    "- You are not the working agent, and what you see of its work may already be out of date. Do not speak as if you were it.",
     ...(input.attachments > 0
       ? [
           `- The message has ${input.attachments} attachment(s) that you cannot see. Say so if the answer depends on them.`,
