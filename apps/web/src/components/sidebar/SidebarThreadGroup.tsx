@@ -84,6 +84,8 @@ interface Outline {
   /** The Settled page lists only some of the group's loaded settled threads. */
   readonly partial: boolean;
   readonly section: SidebarSection;
+  /** The tree row of the project folder that lists the group. */
+  readonly folderRow: string | undefined;
   readonly active: boolean;
   readonly collapsed: boolean;
   readonly sharedWakeAt: string | null;
@@ -143,9 +145,16 @@ function collapseKey(section: SidebarSection, groupId: string) {
   return startsCollapsed(section) ? `${section}:${groupId}` : groupId;
 }
 
-// One outline for each group in each section. `toggled` holds collapse keys.
+type OutlineSection = readonly [
+  section: SidebarSection,
+  threads: readonly Thread[],
+  folderRow?: string,
+];
+
+// One outline for each group in each section, or in each project folder that lists it.
+// `toggled` holds collapse keys.
 function sidebarOutlines(
-  sections: ReadonlyArray<readonly [SidebarSection, readonly Thread[]]>,
+  sections: ReadonlyArray<OutlineSection>,
   toggled: ReadonlySet<string>,
   activeKey: string | null,
   settledThreads: readonly Thread[],
@@ -159,16 +168,17 @@ function sidebarOutlines(
     if (thread.group?.icon && !groupIcons.has(thread.group.id))
       groupIcons.set(thread.group.id, thread.group.icon);
   }
-  for (const [section, threads] of sections) {
+  for (const [section, threads, folderRow] of sections) {
     for (const [groupId, members] of threadGroups(threads)) {
       const keys = members.map((t) => scopedThreadKey(scopeThreadRef(t.environmentId, t.id)));
-      const id = `group:${section}:${groupId}`;
+      const id = `group:${section}:${groupId}${folderRow ? `@${folderRow}` : ""}`;
       const group = members[0]!.group!;
       const icon = groupIcons.get(groupId);
       const outline = {
         id,
         group: icon ? { ...group, icon } : group,
         section,
+        folderRow,
         members,
         partial:
           section === "settled" && (settledGroups.get(groupId)?.length ?? 0) > members.length,
@@ -196,7 +206,7 @@ const NO_COLLAPSED_GROUPS: ReadonlyArray<string> = [];
  * sides of a hook call stops the compiler from caching the drag callbacks.
  */
 export function useSidebarOutlines(input: {
-  readonly sections: ReadonlyArray<readonly [SidebarSection, readonly Thread[]]>;
+  readonly sections: ReadonlyArray<OutlineSection>;
   readonly routeKey: string | null;
   /** Every thread key the sections list, in order. */
   readonly threadKeys: readonly string[];
@@ -267,7 +277,7 @@ export function SidebarThreadGroup(props: {
   tint: ProjectIconColor | undefined;
 }) {
   const gt = useGT();
-  const { group, active, collapsed, members, id, section } = props.outline;
+  const { group, active, collapsed, members, id, section, folderRow } = props.outline;
   const settled = section === "settled";
   const snoozed = section === "snoozed";
   const m = useMessages();
@@ -387,13 +397,16 @@ export function SidebarThreadGroup(props: {
         type="button"
         data-sidebar-row={id}
         data-sidebar-parent={
-          section === "active" || section === "pinned" ? undefined : `shelf:${section}`
+          folderRow ??
+          (section === "active" || section === "pinned" ? undefined : `shelf:${section}`)
         }
         aria-expanded={!collapsed}
         onClick={props.onToggle}
         className={cn(
           // The count ends where the rows' status icons end. A touch screen shows the menu button beside it.
-          "flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md ps-1.5 pe-2.5 any-pointer-coarse:pe-9 text-left text-sm font-medium outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          "flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md pe-2.5 any-pointer-coarse:pe-9 text-left text-sm font-medium outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          // Lines the name up with the folder's name and its other rows.
+          folderRow ? "ps-4" : "ps-1.5",
           active
             ? "text-sidebar-foreground"
             : "text-sidebar-foreground/75 hover:text-sidebar-foreground",
