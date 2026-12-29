@@ -55,7 +55,6 @@ import {
 import { activeSortKeys, sortSettledThreads } from "@t3tools/client-runtime/state/thread-sort";
 import {
   pinnedThreadsByGroup,
-  adjacentGroupMembers,
   threadGroupDestinations,
   threadGroupPinTargets,
 } from "@t3tools/client-runtime/state/thread-groups";
@@ -120,7 +119,7 @@ import { readLocalApi } from "../localApi";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
 import { SidebarFolderDrop } from "./sidebar/SidebarFolderDrop";
-import { previewFolderThreads } from "../personal/groupsInFolders";
+import { folderBlocks, previewBlocks } from "../personal/groupsInFolders";
 import {
   pickableProjectGroups,
   projectDisplayNamesByKey,
@@ -669,12 +668,13 @@ function useSidebarThreads(input: {
             sidebarFolderExpansionKeys(folder.group),
           );
           const showAll = !collapsed && showAllFolderKeys.has(folder.group.projectKey);
-          const folderThreads = adjacentGroupMembers(folder.threads);
+          const blocks = folderBlocks(folder.threads);
+          const folderThreads = blocks.flat();
           // A closed folder previews nothing; either way the open thread stays listed.
           const preview = collapsed
             ? routeThreadOnly(folderThreads, routeRowThreadKey)
-            : previewFolderThreads(
-                folderThreads,
+            : previewBlocks(
+                blocks,
                 PROJECT_FOLDER_PREVIEW_COUNT,
                 (thread) => threadShellKey(thread) === routeRowThreadKey,
               );

@@ -101,9 +101,11 @@ const folder = (id: string) => expect.stringMatching(new RegExp(`folder.*${id}`)
 it("lists a group's threads together under a heading in each folder that has some", async () => {
   const { app, screen, list, row } = await open(
     threads(
-      ["lead", "fork", true],
-      ["other", "fork", false],
+      ["cloud-2", "fork", true],
       ["cloud-1", "fork", true],
+      ["other", "fork", false],
+      // Started the other two, so it is the oldest of the group.
+      ["lead", "fork", true],
       ["trial", "styr", true],
       ["alone", "styr", false],
     ),
@@ -114,6 +116,7 @@ it("lists a group's threads together under a heading in each folder that has som
     "heading",
     "lead",
     "cloud-1",
+    "cloud-2",
     "other",
     folder("styr"),
     "heading",
