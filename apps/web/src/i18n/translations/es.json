@@ -3641,6 +3641,8 @@
   "373e4ba119612e4e": "No se pudo copiar el ID del hilo",
   "98fc8937fe327596": "El título del hilo no puede estar vacío",
   "44d341907571bd4f": "No se pudo cambiar el nombre del hilo",
+  "89c8aa5c368f6d9f": "El hilo aún tiene trabajo en curso",
+  "784968993214c6b9": "Resuélvelo cuando terminen sus tareas delegadas.",
   "19180f7cff28da58": "No se pudo resolver el hilo",
   "a2443e01cb5501bc": "No se pudo quitar el hilo de resueltos",
   "99b72aeecee88e20": "No se pudo reactivar el hilo",

@@ -3159,6 +3159,8 @@
   "373e4ba119612e4e": "Failed to copy thread ID",
   "98fc8937fe327596": "Thread title cannot be empty",
   "44d341907571bd4f": "Failed to rename thread",
+  "89c8aa5c368f6d9f": "Thread has work still running",
+  "784968993214c6b9": "Settle it once its delegated tasks finish.",
   "19180f7cff28da58": "Failed to settle thread",
   "a2443e01cb5501bc": "Failed to un-settle thread",
   "99b72aeecee88e20": "Failed to wake thread",

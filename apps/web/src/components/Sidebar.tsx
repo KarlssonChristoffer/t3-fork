@@ -40,6 +40,7 @@ import {
   createInboxReturnTracker,
   inboxActiveOrder,
   isThreadWorking,
+  threadKeysWithWorkingChildren,
 } from "@t3tools/client-runtime/state/thread-inbox";
 import {
   createMemoizedSettledThreadSorter,
@@ -1238,6 +1239,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     excludedEnvironmentIds.size === 0
       ? allThreads
       : allThreads.filter((thread) => !excludedEnvironmentIds.has(thread.environmentId));
+  // Read from every thread, not the rows drawn: a child the lists hide still holds its parent.
+  const workingChildParentKeys = threadKeysWithWorkingChildren(threads, isThreadWorking);
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
   const listedThreads =
     promotingDraftThreadKeys.length === 0
@@ -1960,6 +1963,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     };
   };
 
+  // A thread stays in Active while a delegated task of its own still works, so it can't be settled yet.
+  const settleBlockedByWorkingChild = (threadKey: string) => {
+    if (!workingChildParentKeys.has(threadKey)) return false;
+    toastManager.add({
+      type: "error",
+      title: gt`Thread has work still running`,
+      description: gt`Settle it once its delegated tasks finish.`,
+    });
+    return true;
+  };
   const attemptSettle = (
     threadRef: ScopedThreadRef,
     opts: { coSettlingKeys?: ReadonlySet<string> } = {},
@@ -1967,6 +1980,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     void (async () => {
       const threadKey = scopedThreadKey(threadRef);
       if (settlingThreadKeysRef.current.has(threadKey)) return;
+      if (settleBlockedByWorkingChild(threadKey)) return;
       settlingThreadKeysRef.current.add(threadKey);
       const navigateAfterSettle = planForwardNavigation(threadKey, opts.coSettlingKeys);
       if (navigateAfterSettle) departRouteThread(threadKey);
@@ -2851,6 +2865,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       };
       switch (plan.kind) {
         case "settle": {
+          if (settleBlockedByWorkingChild(activeKey)) return;
           settlingThreadKeysRef.current.add(activeKey);
           const navigateAfterSettle = planForwardNavigation(activeKey);
           if (navigateAfterSettle) departRouteThread(activeKey);
