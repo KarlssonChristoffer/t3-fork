@@ -3605,6 +3605,8 @@
   "373e4ba119612e4e": "Falha ao copiar o ID da thread",
   "98fc8937fe327596": "O título da thread não pode ficar vazio",
   "44d341907571bd4f": "Falha ao renomear a thread",
+  "89c8aa5c368f6d9f": "A thread ainda tem trabalho em andamento",
+  "784968993214c6b9": "Conclua-a quando as tarefas delegadas terminarem.",
   "19180f7cff28da58": "Falha ao concluir a thread",
   "a2443e01cb5501bc": "Falha ao reabrir a thread",
   "99b72aeecee88e20": "Falha ao despertar a thread",

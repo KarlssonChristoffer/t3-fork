@@ -26,7 +26,11 @@ import { mSource, msg, type M } from "gt-i18n";
 
 import { formatCompactRelativeElapsed, relativeTimeElapsedMs } from "../relativeTime.ts";
 import { resolveThreadProviderStack, type EnvironmentThreadShell } from "./models.ts";
-import { createInboxReturnTracker } from "./threadInbox.ts";
+import {
+  createInboxReturnTracker,
+  isThreadWorking,
+  threadKeysWithWorkingChildren,
+} from "./threadInbox.ts";
 import { canMarkThreadUnread } from "./threadSelection.ts";
 import { threadLimitRecoveryOwnsSnooze } from "./threadExecution.ts";
 import { threadHandoffClosesComposer } from "./peerLinks.ts";
@@ -442,11 +446,14 @@ export function getThreadListOrderedSection(input: {
   const visible = filterVisibleThreadListThreads(input.threads, {
     delegatedUnderParent: input.delegatedUnderParent,
   });
+  const workingChildParentKeys = threadKeysWithWorkingChildren(input.threads, isThreadWorking);
   const threads = visible.filter((thread) => {
     const snoozed = effectiveSnoozed(thread, { now: input.now });
+    const key = `${thread.environmentId}:${thread.id}`;
     const settled =
       thread.settledOverride === "settled" &&
-      queuedThreadKeys?.has(`${thread.environmentId}:${thread.id}`) !== true;
+      queuedThreadKeys?.has(key) !== true &&
+      !workingChildParentKeys.has(key);
     return (
       resolveThreadListSection({ snoozed, settled, pinned: thread.pinnedAt != null }) ===
       input.section

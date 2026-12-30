@@ -3667,6 +3667,8 @@
   "373e4ba119612e4e": "Échec de la copie de l’ID du fil",
   "98fc8937fe327596": "Le titre du fil ne peut pas être vide",
   "44d341907571bd4f": "Échec du renommage du fil",
+  "89c8aa5c368f6d9f": "Le fil a encore du travail en cours",
+  "784968993214c6b9": "Clos-le une fois que ses tâches déléguées sont terminées.",
   "19180f7cff28da58": "Échec de la clôture du fil",
   "a2443e01cb5501bc": "Échec de la réouverture du fil",
   "99b72aeecee88e20": "Échec du réveil du fil",

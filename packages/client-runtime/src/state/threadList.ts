@@ -15,6 +15,7 @@ import {
   isThreadWorking,
   sortInboxThreadsByReturn,
   sortWorkingThreadsBySend,
+  threadKeysWithWorkingChildren,
 } from "./threadInbox.ts";
 import {
   insertLead,
@@ -198,6 +199,7 @@ export type PartitionableThread = Pick<
   | "activeOrderKey"
 > & {
   readonly source?: Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest">;
+  readonly delegatedFrom?: EnvironmentThreadShell["delegatedFrom"];
 };
 
 export interface PartitionThreadListInput<T extends PartitionableThread> {
@@ -245,6 +247,10 @@ export function partitionThreadList<T extends PartitionableThread>(
   const workingShelfEnabled = input.workingShelfEnabled === true;
   const checkWorking = input.isWorking ?? isThreadWorking;
   const queuedThreadKeys = input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined;
+  const workingChildParentKeys = threadKeysWithWorkingChildren(
+    input.threads,
+    input.isWorking ?? isThreadWorking,
+  );
   const pinned: T[] = [];
   const active: T[] = [];
   const working: T[] = [];
@@ -267,7 +273,10 @@ export function partitionThreadList<T extends PartitionableThread>(
       continue;
     }
     const isSnoozed = effectiveSnoozed(thread, { now: input.now });
-    const isSettled = thread.settledOverride === "settled" && queuedThreadKeys?.has(key) !== true;
+    const isSettled =
+      thread.settledOverride === "settled" &&
+      queuedThreadKeys?.has(key) !== true &&
+      !workingChildParentKeys.has(key);
     const isPinned = thread.pinnedAt != null;
     const section = resolveThreadListSection({
       snoozed: isSnoozed,

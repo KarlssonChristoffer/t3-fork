@@ -1804,3 +1804,195 @@ describe("sidebar thread project name", () => {
       .toBeInTheDocument();
   });
 });
+
+describe("sidebar settled parent with a cloud child", () => {
+  // repro: a settled spawning thread leaves Active, so its group shows only the cloud child
+  const setup = async () => {
+    const proj = project("cloud");
+    const group = { id: "cloud-group", name: "Cloud group" };
+    const parent = makeThreadFixture({
+      environmentId: proj.environmentId,
+      id: ThreadId.make("parent-thread"),
+      projectId: proj.id,
+      title: "Parent thread",
+      group,
+      settledOverride: "settled",
+      settledAt: "2026-01-01T00:00:00.000Z",
+    });
+    const child = makeThreadFixture({
+      environmentId: proj.environmentId,
+      id: ThreadId.make("cloud-child"),
+      projectId: proj.id,
+      title: "Cloud child",
+      group,
+      delegatedFrom: {
+        environmentId: proj.environmentId,
+        threadId: ThreadId.make("parent-thread"),
+        title: "Parent thread",
+      },
+      // The delegated task is still at work.
+      runtime: {
+        status: "running",
+        activeRunId: "run-child",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: null,
+        lastError: null,
+      },
+    } as Parameters<typeof makeThreadFixture>[0]);
+    vi.mocked(useProjects).mockReturnValue([proj]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([parent, child]);
+    vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(new Set([proj.environmentId]));
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: { environmentId: proj.environmentId, projectId: proj.id },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+    const screen = await render(
+      <SidebarProvider>
+        <div className="flex w-64 min-w-0 flex-col overflow-hidden">
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </div>
+      </SidebarProvider>,
+    );
+    const parentKey = scopedThreadKey(scopeThreadRef(proj.environmentId, parent.id));
+    return {
+      screen,
+      proj,
+      parentKey,
+      [Symbol.asyncDispose]: async () => {
+        vi.mocked(useProjects).mockReset();
+        vi.mocked(useQuietThreadShells).mockReset();
+        vi.mocked(useServerConfigEnvironmentIds).mockReset();
+        vi.mocked(readEnvironmentServerConfigLoaded).mockReset();
+        vi.mocked(useOrchestrationCommand).mockReset();
+        await screen[Symbol.asyncDispose]();
+      },
+    };
+  };
+
+  it("lists the settled parent in the active group above its cloud child", async () => {
+    await using ctx = await setup();
+    const heading = ctx.screen.container.querySelector<HTMLButtonElement>(
+      'button[data-sidebar-row="group:active:cloud-group"]',
+    );
+    await expect.poll(() => heading, { timeout: 5000 }).not.toBeNull();
+    if (heading!.getAttribute("aria-expanded") === "false") await userEvent.click(heading!);
+
+    const activeParent = () =>
+      ctx.screen.container.querySelector<HTMLElement>(
+        `[data-sidebar-row="${ctx.parentKey}"][data-sidebar-parent="group:active:cloud-group"]`,
+      );
+    expect(activeParent()).not.toBeNull();
+  });
+
+  it("opens the parent from its Active group while its child works", async () => {
+    await using ctx = await setup();
+    const heading = () =>
+      ctx.screen.container.querySelector<HTMLButtonElement>(
+        'button[data-sidebar-row="group:active:cloud-group"]',
+      );
+    await expect.poll(heading, { timeout: 5000 }).not.toBeNull();
+    if (heading()!.getAttribute("aria-expanded") === "false") await act(() => heading()!.click());
+
+    const navigate = vi.spyOn(ctx.screen.router!, "navigate").mockResolvedValue(undefined);
+    const row = () =>
+      ctx.screen.container.querySelector<HTMLElement>(
+        `[data-sidebar-row="${ctx.parentKey}"][data-sidebar-parent="group:active:cloud-group"]`,
+      );
+    await expect.poll(row, { timeout: 5000 }).not.toBeNull();
+    await act(() => {
+      row()!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+    });
+
+    expect(navigate).toHaveBeenCalledWith(
+      expect.objectContaining({ params: expect.objectContaining({ threadId: "parent-thread" }) }),
+    );
+  });
+});
+
+describe("sidebar settle guard", () => {
+  // A settled-to-be parent stays in Active while its delegated child works, so it can't be settled yet.
+  const renderWithSettle = async (childWorking: boolean) => {
+    const proj = project("guard");
+    const parent = makeThreadFixture({
+      environmentId: proj.environmentId,
+      id: ThreadId.make("guard-parent"),
+      projectId: proj.id,
+      title: "Guard parent",
+    });
+    const child = makeThreadFixture({
+      environmentId: proj.environmentId,
+      id: ThreadId.make("guard-child"),
+      projectId: proj.id,
+      title: "Guard child",
+      group: { id: "guard-group", name: "Guard group" },
+      ...(childWorking
+        ? {
+            runtime: {
+              status: "running",
+              activeRunId: "run-guard-child",
+              providerInstanceId: ProviderInstanceId.make("codex"),
+              providerName: null,
+              lastError: null,
+            },
+          }
+        : {}),
+      delegatedFrom: {
+        environmentId: proj.environmentId,
+        threadId: ThreadId.make("guard-parent"),
+        title: "Guard parent",
+      },
+    } as Parameters<typeof makeThreadFixture>[0]);
+    const settle = vi.fn().mockResolvedValue(AsyncResult.success(undefined));
+    vi.mocked(useProjects).mockReturnValue([proj]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([parent, child]);
+    vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(new Set([proj.environmentId]));
+    vi.mocked(readEnvironmentServerConfigLoaded).mockReturnValue(true);
+    vi.mocked(useOrchestrationCommand).mockReturnValue(settle);
+    const screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+      { router: "/" },
+    );
+    return {
+      settle,
+      screen,
+      [Symbol.asyncDispose]: async () => {
+        vi.mocked(useProjects).mockReset();
+        vi.mocked(useQuietThreadShells).mockReset();
+        vi.mocked(useServerConfigEnvironmentIds).mockReset();
+        vi.mocked(readEnvironmentServerConfigLoaded).mockReset();
+        vi.mocked(useOrchestrationCommand).mockReset();
+        await screen[Symbol.asyncDispose]();
+      },
+    };
+  };
+
+  it("does not settle a parent while its delegated child works", async () => {
+    await using ctx = await renderWithSettle(true);
+    const button = () =>
+      ctx.screen.container.querySelector<HTMLButtonElement>(
+        '[data-sidebar-row="local:guard-parent"] button[aria-label="Settle thread"]',
+      );
+    await expect.poll(button, { timeout: 5000 }).not.toBeNull();
+    await act(() => button()!.click());
+    expect(ctx.settle).not.toHaveBeenCalled();
+  });
+
+  it("settles a parent whose child is idle", async () => {
+    await using ctx = await renderWithSettle(false);
+    const button = () =>
+      ctx.screen.container.querySelector<HTMLButtonElement>(
+        '[data-sidebar-row="local:guard-parent"] button[aria-label="Settle thread"]',
+      );
+    await expect.poll(button, { timeout: 5000 }).not.toBeNull();
+    await act(() => button()!.click());
+    await vi.waitFor(() => expect(ctx.settle).toHaveBeenCalled());
+  });
+});

@@ -3411,6 +3411,8 @@
   "373e4ba119612e4e": "Det gick inte att kopiera tråd-ID",
   "98fc8937fe327596": "Trådens titel får inte vara tom",
   "44d341907571bd4f": "Det gick inte att byta namn på tråden",
+  "89c8aa5c368f6d9f": "Tråden har fortfarande pågående arbete",
+  "784968993214c6b9": "Markera den som klar när dess delegerade uppgifter är klara.",
   "19180f7cff28da58": "Det gick inte att markera tråden som klar",
   "a2443e01cb5501bc": "Det gick inte att markera tråden som ej klar",
   "99b72aeecee88e20": "Det gick inte att väcka tråden",

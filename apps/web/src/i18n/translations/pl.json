@@ -4124,6 +4124,8 @@
   "373e4ba119612e4e": "Nie udało się skopiować identyfikatora wątku",
   "98fc8937fe327596": "Tytuł wątku nie może być pusty",
   "44d341907571bd4f": "Nie udało się zmienić nazwy wątku",
+  "89c8aa5c368f6d9f": "Wątek ma jeszcze trwającą pracę",
+  "784968993214c6b9": "Dokończ wątek, gdy zakończą się jego zlecone zadania.",
   "19180f7cff28da58": "Nie udało się dokończyć wątku",
   "a2443e01cb5501bc": "Nie udało się cofnąć dokończenia wątku",
   "99b72aeecee88e20": "Nie udało się wybudzić wątku",

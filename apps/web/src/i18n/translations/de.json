@@ -3809,6 +3809,8 @@
   "373e4ba119612e4e": "Thread-ID konnte nicht kopiert werden",
   "98fc8937fe327596": "Der Thread-Titel darf nicht leer sein",
   "44d341907571bd4f": "Thread konnte nicht umbenannt werden",
+  "89c8aa5c368f6d9f": "Thread hat noch laufende Arbeit",
+  "784968993214c6b9": "Erledige ihn, sobald seine delegierten Aufgaben fertig sind.",
   "19180f7cff28da58": "Thread konnte nicht erledigt werden",
   "a2443e01cb5501bc": "Erledigt-Status konnte nicht aufgehoben werden",
   "99b72aeecee88e20": "Thread konnte nicht geweckt werden",

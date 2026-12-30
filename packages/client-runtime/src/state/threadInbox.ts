@@ -45,6 +45,22 @@ export function isThreadRunWorking(thread: WorkingThreadInput): boolean {
 }
 
 /**
+ * Keys (`environment:thread`) of the threads that have a delegated child still at work. Such a
+ * thread stays in Active while its child works, so the thread that started the work stays visible.
+ */
+export function threadKeysWithWorkingChildren<
+  T extends { readonly delegatedFrom?: EnvironmentThreadShell["delegatedFrom"] },
+>(threads: readonly T[], isWorking: (thread: T) => boolean): ReadonlySet<string> {
+  const keys = new Set<string>();
+  for (const thread of threads) {
+    if (thread.delegatedFrom && isWorking(thread)) {
+      keys.add(`${thread.delegatedFrom.environmentId}:${thread.delegatedFrom.threadId}`);
+    }
+  }
+  return keys;
+}
+
+/**
  * A thread its own client is launching reads as preparing until its first run lands.
  * The server commits the thread before its run, so the list would otherwise place it twice.
  */
