@@ -26,7 +26,7 @@ Credentials stay in the agent's own store; changing a shared login stops running
 ## Models, commands, and native sessions
 
 - **Models & options**: Reported automatically by the agent in the model picker. Add unlisted model IDs under **Custom models**.
-- **Commands & skills**: Agent slash commands appear under **Provider** in `/`; `$`-prefixed commands appear in the `$` skill menu.
+- **Commands & skills**: Agent slash commands appear under **Provider** in `/`; the `$` menu only suggests Devkit skills. Enable **Show skills in slash menu** to browse other skills with `/`.
 - **Native sessions**: When supported by the agent, select it in **Settings → Providers**, choose a project, and select **List sessions** to import existing sessions into T3 Code threads. On mobile, open the agent in **Settings → Providers** and tap **Native sessions**.
 - **Text generation**: Select an ACP model in **Settings → Threads → Text generation model** to generate titles, commit messages, and PR descriptions.
 

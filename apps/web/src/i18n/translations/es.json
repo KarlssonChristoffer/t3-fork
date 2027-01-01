@@ -10072,7 +10072,7 @@
   "38eb041dfa98da64": "Restablecer el cuadro de mensaje con texto enriquecido al valor predeterminado",
   "eeaf7e17a6924e98": "Elige cuándo Enter envía un prompt o inserta una línea nueva",
   "9258c0e31a62c306": "Restablecer el atajo de envío al valor predeterminado",
-  "67684646fd3d0740": "Incluye también las skills en el menú de comandos /. Las skills siempre aparecen al escribir $.",
+  "6332d70bb4fda8f3": "Incluye habilidades en el menú /. El menú $ solo sugiere habilidades de Devkit cuyo nombre empieza por lo que escribes.",
   "5330d83faeb09d76": "Restablecer las skills del menú de barra al valor predeterminado",
   "35e215c75ee4d42c": "Seguimientos",
   "1f17a69cfdc736ab": ["Pon en cola los seguimientos mientras el agente trabaja o redirige la ejecución actual. Pulsa ", ["modifier"], " + Enter en prompts de una línea o ", ["modifier"], " + Shift + Enter en prompts de varias líneas para hacer lo contrario con un mensaje."],

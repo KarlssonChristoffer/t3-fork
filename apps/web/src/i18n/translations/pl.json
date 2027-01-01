@@ -10770,7 +10770,7 @@
   "38eb041dfa98da64": "Zresetuj composer tekstu sformatowanego do domyślnego",
   "eeaf7e17a6924e98": "Wybierz, kiedy Enter wysyła prompt lub wstawia nowy wiersz",
   "9258c0e31a62c306": "Zresetuj skrót wysyłania do domyślnego",
-  "67684646fd3d0740": "Uwzględnij też umiejętności w menu poleceń /. Umiejętności pojawiają się zawsze, gdy wpisujesz $.",
+  "6332d70bb4fda8f3": "Pokaż umiejętności w menu /. Menu $ podpowiada tylko umiejętności Devkit, których nazwa zaczyna się od wpisanego tekstu.",
   "5330d83faeb09d76": "Zresetuj umiejętności w menu slash do domyślnych",
   "35e215c75ee4d42c": "Kontynuacje",
   "1f17a69cfdc736ab": ["Kolejkuj kontynuacje, gdy agent pracuje, albo steruj bieżącym uruchomieniem. Naciśnij ", ["modifier"], " + Enter dla promptów jednolinijkowych lub ", ["modifier"], " + Shift + Enter dla wielowierszowych, aby zrobić odwrotność dla jednej wiadomości."],
