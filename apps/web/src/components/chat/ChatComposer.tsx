@@ -364,7 +364,7 @@ import {
 import type { AttachmentAddition } from "@t3tools/client-runtime/state/attachments";
 import { parseCodexFeedbackCommand } from "@t3tools/client-runtime/state/threads";
 import {
-  providerSkillHasFile,
+  matchesSkillPicker,
   providerSkillInstructions,
   resolveProviderSkillsForCwd,
   resolveProviderSlashCommandsForCwd,
@@ -1653,9 +1653,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     slashCommandAtPromptStart,
     selectedProvider,
     selectedProviderSkills:
-      composerTrigger &&
-      (activePendingProgress?.customAnswer ?? prompt)[composerTrigger.rangeStart] === ":"
-        ? selectedProviderSkills.filter(providerSkillHasFile)
+      composerTrigger?.kind === "skill"
+        ? selectedProviderSkills.filter((skill) =>
+            matchesSkillPicker(
+              skill,
+              composerTrigger.query,
+              (activePendingProgress?.customAnswer ?? prompt)[composerTrigger.rangeStart] === ":",
+            ),
+          )
         : selectedProviderSkills,
     selectedProviderSlashCommands,
     showSkillsInSlashMenu: settings.showSkillsInSlashMenu,
