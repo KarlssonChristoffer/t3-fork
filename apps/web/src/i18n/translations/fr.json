@@ -10128,7 +10128,7 @@
   "38eb041dfa98da64": "Réinitialiser la zone de saisie en texte enrichi à la valeur par défaut",
   "eeaf7e17a6924e98": "Choisissez quand Enter envoie un prompt ou insère une nouvelle ligne",
   "9258c0e31a62c306": "Réinitialiser le raccourci d’envoi à la valeur par défaut",
-  "67684646fd3d0740": "Inclut aussi les skills dans le menu de commandes /. Les skills apparaissent toujours quand vous tapez $.",
+  "6332d70bb4fda8f3": "Inclure les compétences dans le menu /. Le menu $ propose uniquement les compétences Devkit dont le nom commence par le texte saisi.",
   "5330d83faeb09d76": "Réinitialiser les skills dans le menu slash à la valeur par défaut",
   "35e215c75ee4d42c": "Relances",
   "1f17a69cfdc736ab": ["Mettez les relances en file d’attente pendant que l’agent travaille, ou réorientez l’exécution en cours. Appuyez sur ", ["modifier"], " + Enter pour les prompts sur une ligne ou sur ", ["modifier"], " + Shift + Enter pour les prompts multilignes afin de faire l’inverse pour un message."],

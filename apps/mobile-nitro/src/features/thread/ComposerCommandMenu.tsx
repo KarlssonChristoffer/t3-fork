@@ -24,8 +24,7 @@ import {
   dedupeSlashMenuItems,
   getProviderSkillsForSlashMenu,
   getProviderSlashCommandsForSlashMenu,
-  isProviderSkillUserInvocable,
-  providerSkillHasFile,
+  matchesSkillPicker,
   providerSkillSearchText,
   type ProviderSkillSourceKind,
   resolveProviderSkillSourceKind,
@@ -394,10 +393,10 @@ function skillItems(
   expandsSkillText: boolean,
 ) {
   const skills = dedupeProviderSkillsByName(
-    (provider ? resolveProviderSkillsForCwd(provider, cwd) : []).filter(
-      isProviderSkillUserInvocable,
+    (provider ? resolveProviderSkillsForCwd(provider, cwd) : []).filter((skill) =>
+      matchesSkillPicker(skill, trigger.query, expandsSkillText),
     ),
-  ).filter((skill) => !expandsSkillText || providerSkillHasFile(skill));
+  );
   const query = providerSkillSearchText(
     normalizeSearchQuery(trigger.query, { trimLeadingPattern: /^\p{Sc}+/u }),
   );

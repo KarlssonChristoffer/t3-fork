@@ -10319,7 +10319,7 @@
   "38eb041dfa98da64": "Rich-Text-Eingabefeld auf Standard zurücksetzen",
   "eeaf7e17a6924e98": "Lege fest, wann Enter einen Prompt sendet oder eine neue Zeile einfügt",
   "9258c0e31a62c306": "Tastenkürzel zum Senden auf Standard zurücksetzen",
-  "67684646fd3d0740": "Skills auch im /-Befehlsmenü anzeigen. Skills erscheinen immer, wenn du $ tippst.",
+  "6332d70bb4fda8f3": "Skills im Menü / anzeigen. Das Menü $ schlägt nur Devkit-Skills vor, deren Name mit der Eingabe beginnt.",
   "5330d83faeb09d76": "Skills im Slash-Menü auf Standard zurücksetzen",
   "35e215c75ee4d42c": "Folgenachrichten",
   "1f17a69cfdc736ab": ["Folgenachrichten einreihen, während der Agent läuft, oder die aktuelle Runde umlenken. Drücke ", ["modifier"], " + Enter bei einzeiligen Prompts oder ", ["modifier"], " + Shift + Enter bei mehrzeiligen Prompts, um für eine Nachricht das Gegenteil zu tun."],

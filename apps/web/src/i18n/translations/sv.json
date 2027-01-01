@@ -9819,7 +9819,7 @@
   "38eb041dfa98da64": "Återställ inmatningsfält med formaterad text till standard",
   "eeaf7e17a6924e98": "Välj när Enter skickar en prompt eller infogar en ny rad",
   "9258c0e31a62c306": "Återställ kortkommando för att skicka till standard",
-  "67684646fd3d0740": "Ta även med färdigheter i kommandomenyn /. Färdigheter visas alltid när du skriver $.",
+  "6332d70bb4fda8f3": "Visa färdigheter i menyn /. Menyn $ visar bara Devkit-färdigheter vars namn börjar med det du skriver.",
   "5330d83faeb09d76": "Återställ färdigheter i snedstrecksmenyn till standard",
   "35e215c75ee4d42c": "Uppföljningar",
   "1f17a69cfdc736ab": ["Köa uppföljningar medan agenten körs eller styr om den pågående körningen. Tryck ", ["modifier"], " + Enter för promptar på en rad eller ", ["modifier"], " + Shift + Enter för promptar på flera rader för att göra tvärtom för ett meddelande."],

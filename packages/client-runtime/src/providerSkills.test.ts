@@ -12,6 +12,7 @@ import {
   getProviderSkillsForSlashMenu,
   getProviderSlashCommandsForSlashMenu,
   providerSkillInstructions,
+  matchesSkillPicker,
   isProviderWorkspaceSnapshotScanning,
   resolveProviderMentionSkillsForCwd,
   resolveProviderSkillsForCwd,
@@ -344,5 +345,32 @@ describe("provider workspace snapshot refresh atom", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(isProviderWorkspaceSnapshotScanning(registry.get(atom))).toBe(false);
     unmount();
+  });
+});
+
+describe("Devkit skill picker", () => {
+  it("only suggests installed Devkit names by prefix for $, keeping : expansion available", () => {
+    const personal = (name: string) => ({
+      name,
+      path: `C:\\Users\\me\\.codex\\skills\\${name}\\SKILL.md`,
+      scope: "user",
+      enabled: true,
+    });
+    const briefing = personal("briefing");
+    const skills = [
+      { ...personal("figma:library"), description: "briefing" },
+      { ...personal("build"), description: "bring in briefing" },
+      personal("morning-briefing"),
+      { ...briefing, path: "/home/me/.codex/plugins/cache/briefing/SKILL.md" },
+      briefing,
+    ];
+    const suggest = (query: string) =>
+      skills.filter((skill) => matchesSkillPicker(skill, query, false));
+    expect(suggest("")).toEqual([skills[1], briefing]);
+    expect(suggest("br")).toEqual([briefing]);
+    expect(suggest("$BRIEFin")).toEqual([briefing]);
+    expect(suggest("gif")).toEqual([]);
+    expect(matchesSkillPicker(personal("other"), "", true)).toBe(true);
+    expect(matchesSkillPicker({ ...briefing, path: "skill://briefing" }, "", true)).toBe(false);
   });
 });

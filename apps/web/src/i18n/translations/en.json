@@ -9547,7 +9547,7 @@
   "38eb041dfa98da64": "Reset rich text composer to default",
   "eeaf7e17a6924e98": "Choose when Enter sends a prompt or inserts a new line",
   "9258c0e31a62c306": "Reset send shortcut to default",
-  "67684646fd3d0740": "Also include skills in the / command menu. Skills always appear when you type $.",
+  "6332d70bb4fda8f3": "Include skills in the / command menu. The $ menu only suggests Devkit skills by name prefix.",
   "5330d83faeb09d76": "Reset skills in slash menu to default",
   "35e215c75ee4d42c": "Follow-ups",
   "1f17a69cfdc736ab": ["Queue follow-ups while the agent runs or steer the current run. Press ", ["modifier"], " + Enter for single-line prompts or ", ["modifier"], " + Shift + Enter for multiline prompts to do the opposite for one message."],

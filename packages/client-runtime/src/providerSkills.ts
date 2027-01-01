@@ -68,6 +68,53 @@ export function isProviderSkillUserInvocable(
   return skill.enabled && skill.userInvocable !== false;
 }
 
+// Providers may report the personal symlink instead of its Devkit target.
+const devkitCommands = new Set([
+  "ajax",
+  "briefing",
+  "build",
+  "catchup",
+  "drive-cleanup",
+  "garden",
+  "gitthing",
+  "hillclimb",
+  "holdmyhand",
+  "humanizer",
+  "imagine",
+  "megacook",
+  "offload",
+  "pickup",
+  "security-audit",
+  "sendtogemini",
+  "sendtothechinese",
+  "survey",
+  "swarm",
+  "unslop",
+  "wrapup",
+]);
+
+export function matchesSkillPicker(
+  skill: ServerProviderSkill,
+  query: string,
+  expandsSkillText: boolean,
+): boolean {
+  if (!isProviderSkillUserInvocable(skill)) return false;
+  if (expandsSkillText) return providerSkillHasFile(skill);
+
+  const name = skillNameKey(skill);
+  if (!name.startsWith(providerSkillSearchText(query.trim()).replace(/^[$]+/, ""))) return false;
+  const source = resolveProviderSkillSourceKind(skill);
+  if (source !== "personal" && source !== "other") return false;
+  const path = normalizePathSeparators(skill.path).toLowerCase();
+  if (path.includes("/devkit/user/skills/")) return true;
+  return (
+    (source === "personal" ||
+      path.includes("/.codex/skills/") ||
+      path.includes("/.claude/skills/")) &&
+    devkitCommands.has(name)
+  );
+}
+
 export function getProviderSkillsForSlashMenu(
   skills: ReadonlyArray<ServerProviderSkill>,
   showSkillsInSlashMenu: boolean,

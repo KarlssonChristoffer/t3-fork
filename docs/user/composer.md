@@ -35,7 +35,7 @@ Choose **Edit from here** on web or desktop. **Revert and keep changes** rewinds
 
 ## Commands and skills
 
-Type `/` for commands or `$` for [skills](./tools.md). Use `:skill-name` to insert editable local instructions. Start provider commands at the beginning of a message.
+Type `$` for installed Devkit [skills](./tools.md). The name must start with what you type, so `$br` finds `briefing`. Type `/` for commands and other skills when **Show skills in slash menu** is enabled. Use `:skill-name` to insert editable local instructions. Start provider commands at the beginning of a message.
 
 - `/compact` reduces context where supported. `/clear` starts a new session with earlier messages still visible.
 - `/fork` starts another thread through the last completed reply. Use [side chats](./thread-sidebar.md#side-chats) for a quick question.
