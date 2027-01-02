@@ -86,7 +86,7 @@ it.each([":", "$", ":range", ":timeout"])(
       Atom.make(
         Effect.promise(() => file.promise).pipe(
           Effect.as({
-            relativePath: "/skills/verify/SKILL.md",
+            relativePath: "/devkit/user/skills/verify/SKILL.md",
             contents: "---\nname: verify\n---\nRun checks.",
             truncated: false,
             byteLength: 43,
@@ -108,7 +108,7 @@ it.each([":", "$", ":range", ":timeout"])(
           instanceId: "codex",
           driver: "codex",
           slashCommands: [],
-          skills: [{ name: "verify", path: "/skills/verify/SKILL.md", enabled: true }],
+          skills: [{ name: "verify", path: "/devkit/user/skills/verify/SKILL.md", enabled: true }],
         } as unknown as NonNullable<
           Parameters<typeof useComposerCommandMenu>[0]["selectedProviderStatus"]
         >,
