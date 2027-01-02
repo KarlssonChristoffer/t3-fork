@@ -95,7 +95,9 @@ export function isShowable(jpeg: Uint8Array): boolean {
   let at = 2;
   while (at + 9 <= jpeg.byteLength && view.getUint8(at) === 0xff) {
     const marker = view.getUint8(at + 1);
-    if (marker >= 0xc0 && marker <= 0xc2) {
+    // C4, C8 and CC are tables. Every other marker from C0 to CF gives the size, and ffmpeg writes only the first.
+    if (marker > 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) return false;
+    if (marker === 0xc0) {
       return view.getUint16(at + 7) <= 1600 && view.getUint16(at + 5) <= 4096;
     }
     at += 2 + view.getUint16(at + 2);

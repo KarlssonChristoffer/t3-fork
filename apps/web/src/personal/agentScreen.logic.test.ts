@@ -49,9 +49,9 @@ it("takes this thread's own sessions, the one in use first", () => {
 });
 
 it("refuses a picture that claims to be huge, or that is none", () => {
-  const jpeg = (width: number, height: number) =>
+  const jpeg = (width: number, height: number, frame = 0xc0) =>
     Uint8Array.from(
-      [0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xc0, 0, 17, 8].concat(
+      [0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, frame, 0, 17, 8].concat(
         [height >> 8, height & 255],
         [width >> 8, width & 255],
       ),
@@ -59,5 +59,6 @@ it("refuses a picture that claims to be huge, or that is none", () => {
   expect(isShowable(jpeg(1600, 1000))).toBe(true);
   expect(isShowable(jpeg(65_000, 1000))).toBe(false);
   expect(isShowable(jpeg(1600, 65_000))).toBe(false);
+  expect(isShowable(jpeg(1600, 1000, 0xc9))).toBe(false);
   expect(isShowable(text("not a picture"))).toBe(false);
 });
