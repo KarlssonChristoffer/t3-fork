@@ -11,6 +11,8 @@ UnsetEnvironment=DISPLAY
 MemoryMax=600M
 # Agents and games go first: watching may never take more than one of the processor's cores.
 CPUQuota=100%
+# If memory does run out, one panel loses its picture and not all of them.
+OOMPolicy=continue
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only

@@ -8,7 +8,13 @@ import { useStableCallback } from "../hooks/useStableCallback";
 import { useRightPanelStore } from "../rightPanelStore";
 import { readPreviewTunnelUrl } from "../state/previewTunnel";
 import { environmentSession } from "../state/session";
-import { readState, RECORD, ScreenRecords, type ScreenState } from "./agentScreen.logic";
+import {
+  isShowable,
+  readState,
+  RECORD,
+  ScreenRecords,
+  type ScreenState,
+} from "./agentScreen.logic";
 
 /** Where `personal/t3os/t3os-screen.py` listens on a computer with T3OS, reachable only through T3's own tunnel. */
 const PORT = 47810;
@@ -18,6 +24,8 @@ const ANSWER_MS = 10_000;
 const ASK_AGAIN_MS = 5 * 60_000;
 // It says something every 10 seconds, also when nothing moves.
 const SILENT_MS = 35_000;
+// It lets go of a panel that is silent for 35 seconds.
+const ANSWER_EVERY_MS = 5_000;
 const RECONNECT_FIRST_MS = 1_000;
 const RECONNECT_MAX_MS = 15_000;
 
@@ -124,6 +132,7 @@ export function watchAgentScreen(input: {
     if (opened === null) return again();
     socket = opened;
     const records = new ScreenRecords();
+    let answered = performance.now();
     const drop = () => {
       // A dead line can take minutes to report its close, so this doesn't wait for it.
       opened.close();
@@ -139,12 +148,16 @@ export function watchAgentScreen(input: {
     opened.addEventListener("message", ({ data }: MessageEvent<ArrayBuffer>) => {
       if (stopped || socket !== opened) return;
       listen();
+      if (performance.now() - answered > ANSWER_EVERY_MS) {
+        answered = performance.now();
+        opened.send("\n");
+      }
       try {
         for (const { type, payload } of records.push(new Uint8Array(data))) {
           if (type === RECORD.status) {
             say(readState(payload));
             if (refusal === null) wait = RECONNECT_FIRST_MS;
-          } else if (type === RECORD.image) {
+          } else if (type === RECORD.image && isShowable(payload)) {
             next = payload;
             draw();
           }

@@ -85,3 +85,20 @@ export function readState(payload: Uint8Array): ScreenState {
   if (said.state === "idle") return { kind: "waiting" };
   return said.detail === undefined ? { kind: "lost" } : { kind: "lost", detail: said.detail };
 }
+
+/**
+ * Whether the JPEG's own header gives a size that the program sends: at most 1600 wide. A small file can claim a size
+ * that takes gigabytes to draw, and another program may have the port.
+ */
+export function isShowable(jpeg: Uint8Array): boolean {
+  const view = new DataView(jpeg.buffer, jpeg.byteOffset, jpeg.byteLength);
+  let at = 2;
+  while (at + 9 <= jpeg.byteLength && view.getUint8(at) === 0xff) {
+    const marker = view.getUint8(at + 1);
+    if (marker >= 0xc0 && marker <= 0xc2) {
+      return view.getUint16(at + 7) <= 1600 && view.getUint16(at + 5) <= 4096;
+    }
+    at += 2 + view.getUint16(at + 2);
+  }
+  return false;
+}

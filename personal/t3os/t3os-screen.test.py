@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Runs t3os-screen.py against throwaway screens (Xvfb) and folders. Needs Xvfb and ffmpeg. Touches no T3OS and no real screen."""
+import asyncio
 import importlib.util
 import json
 import os
@@ -204,6 +205,19 @@ class Accounts(unittest.TestCase):
                 with unittest.mock.patch.object(os, "getuid", return_value=os.getuid() + 1):
                     self.assertFalse(program.from_own_user(*ends))
                 self.assertFalse(program.from_own_user(ends[0], ("127.0.0.1", 1)))
+
+
+class Silence(unittest.IsolatedAsyncioTestCase):
+    async def test_a_panel_that_falls_silent_is_let_go(self):
+        with unittest.mock.patch.object(program, "SILENT", 0.3):
+            reader = asyncio.StreamReader()
+            watched = asyncio.create_task(program.until_gone(reader))
+            for _ in range(4):
+                await asyncio.sleep(0.15)
+                reader.feed_data(b"\n")
+            self.assertFalse(watched.done())
+            with self.assertRaises(asyncio.TimeoutError):
+                await watched
 
 
 class Files(unittest.TestCase):

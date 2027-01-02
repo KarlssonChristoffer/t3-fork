@@ -1,6 +1,6 @@
 import { expect, it } from "vite-plus/test";
 
-import { agentSessions, ScreenRecords } from "./agentScreen.logic";
+import { agentSessions, isShowable, ScreenRecords } from "./agentScreen.logic";
 
 const text = (said: string) => new TextEncoder().encode(said);
 
@@ -46,4 +46,18 @@ it("takes this thread's own sessions, the one in use first", () => {
       ],
     }),
   ).toEqual(["in-use", "earlier"]);
+});
+
+it("refuses a picture that claims to be huge, or that is none", () => {
+  const jpeg = (width: number, height: number) =>
+    Uint8Array.from(
+      [0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xc0, 0, 17, 8].concat(
+        [height >> 8, height & 255],
+        [width >> 8, width & 255],
+      ),
+    );
+  expect(isShowable(jpeg(1600, 1000))).toBe(true);
+  expect(isShowable(jpeg(65_000, 1000))).toBe(false);
+  expect(isShowable(jpeg(1600, 65_000))).toBe(false);
+  expect(isShowable(text("not a picture"))).toBe(false);
 });

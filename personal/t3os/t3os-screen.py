@@ -31,6 +31,7 @@ LOOK_AGAIN = 2         # seconds between looks at which screen the session has
 SAY_ALIVE = 10         # seconds; a screen where nothing moves sends no pictures
 FIRST_LINE = 5         # seconds
 STALLED = 30           # seconds a viewer may take no data before it is let go
+SILENT = 35            # seconds without a sign of life from the panel, such as when its laptop sleeps
 WATCHERS = 6
 BIGGEST_PICTURE = 8 * 1024 * 1024
 
@@ -174,8 +175,9 @@ class Watcher:
     async def capture(self, display):
         """Shows `display` until the session has another screen or none. False when not one picture came."""
         ffmpeg = await asyncio.create_subprocess_exec(
-            "ffmpeg", "-nostdin", "-loglevel", "error", "-f", "x11grab", "-framerate", str(FPS), "-i", display,
-            "-vf", f"scale='min({WIDEST},iw)':-2", "-c:v", "mjpeg", "-q:v", str(QUALITY), "-f", "image2pipe", "-",
+            # One thread each: with one per processor core, six panels filled the service's memory.
+            "ffmpeg", "-nostdin", "-loglevel", "error", "-filter_threads", "1", "-threads", "1", "-f", "x11grab", "-framerate", str(FPS), "-i", display,
+            "-vf", f"scale='min({WIDEST},iw)':-2", "-c:v", "mjpeg", "-threads", "1", "-q:v", str(QUALITY), "-f", "image2pipe", "-",
             stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
             # T3OS stops whatever has a screen's DISPLAY in its environment when it takes the screen away.
             env={name: value for name, value in os.environ.items() if name != "DISPLAY"})
@@ -214,6 +216,12 @@ class Watcher:
         return last is not None
 
 
+async def until_gone(reader):
+    """Ends when the panel closes or falls silent. Nothing it sends after its request is read as a command."""
+    while await asyncio.wait_for(reader.read(64), SILENT):
+        pass
+
+
 watching = set()
 
 
@@ -237,9 +245,7 @@ async def serve(reader, writer):
             return
         watching.add(me)
         watcher = Watcher(sessions, writer)
-        # Nothing more is read as a command. The read only notices that the panel went away.
-        gone = asyncio.create_task(reader.read(1))
-        tasks = [gone, asyncio.create_task(watcher.watch()), asyncio.create_task(watcher.send())]
+        tasks = [asyncio.create_task(until_gone(reader)), asyncio.create_task(watcher.watch()), asyncio.create_task(watcher.send())]
         await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     except (asyncio.TimeoutError, ConnectionError, ValueError):
         pass
