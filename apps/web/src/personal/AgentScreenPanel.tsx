@@ -1,18 +1,15 @@
+import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { MonitorIcon } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
-import { getDocumentActivity, subscribeDocumentActivity } from "../lib/documentActivity";
+import { isWindowInView, subscribeWindowInView } from "../lib/documentActivity";
 import { useOwnerWindow } from "../lib/ownerWindow";
-import { useThreadOutline } from "../state/entities";
+import { useThreadStructureValue } from "../state/entities";
 import { readPreviewTunnelUrl } from "../state/previewTunnel";
-import {
-  AGENT_SCREEN_LABEL,
-  agentSessions,
-  type ScreenState,
-  watchAgentScreen,
-} from "./agentScreen";
+import { useShowsAgentScreens, watchAgentScreen } from "./agentScreen";
+import { agentSessions, type ScreenState } from "./agentScreen.logic";
 
 const SAYS: Record<ScreenState["kind"], string> = {
   connecting: "Connecting to the agent's screen…",
@@ -20,40 +17,44 @@ const SAYS: Record<ScreenState["kind"], string> = {
   waiting: "This agent has no screen open. It shows here as soon as the agent uses one.",
   lost: "No contact with the screen. Trying again…",
 };
+const NAME = "The agent's screen";
+const NOT_OFFERED = "This computer doesn't show agents' screens here.";
 
-/** Shows the screen that T3OS gave this thread's agent. Watching is all it can do. */
-export function AgentScreenPanel(props: {
+const selectSessions = (structure: ThreadStructure | null): string =>
+  structure === null ? "" : agentSessions(structure).join(" ");
+
+interface AgentScreenProps {
   readonly threadRef: ScopedThreadRef;
   readonly visible: boolean;
-}) {
-  const { environmentId, threadId } = props.threadRef;
-  const projection = useThreadOutline(props.threadRef)?.projection;
-  const sessions = projection ? agentSessions(projection).join(" ") : "";
-  // The chat keeps its panels when the thread changes. A new key keeps one agent's picture out of another's.
+  /** The thread's agent sessions, separated by spaces. */
+  readonly sessions: string;
+  /** Whether the computer has shown that it can show screens. */
+  readonly offered: boolean;
+  readonly readUrl: (environmentId: EnvironmentId) => Promise<string | null>;
+}
+
+/** Shows the screen that T3OS gave this thread's agent. Watching is all it can do. */
+export function AgentScreenPanel(props: Pick<AgentScreenProps, "threadRef" | "visible">) {
+  const sessions = useThreadStructureValue(props.threadRef, selectSessions);
+  const offered = useShowsAgentScreens(props.threadRef.environmentId);
   return (
-    <AgentScreen
-      key={`${environmentId} ${threadId} ${sessions}`}
-      environmentId={environmentId}
-      sessions={sessions}
-      visible={props.visible}
-    />
+    <AgentScreen {...props} sessions={sessions} offered={offered} readUrl={readPreviewTunnelUrl} />
   );
 }
 
-function AgentScreen({
-  environmentId,
-  sessions,
-  visible,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly sessions: string;
-  readonly visible: boolean;
-}) {
+/** The chat keeps its panels when the thread changes. A new key keeps one agent's picture out of another's. */
+export function AgentScreen(props: AgentScreenProps) {
+  const { environmentId, threadId } = props.threadRef;
+  return <OneAgentScreen key={`${environmentId} ${threadId} ${props.sessions}`} {...props} />;
+}
+
+function OneAgentScreen({ threadRef, visible, sessions, offered, readUrl }: AgentScreenProps) {
+  const { environmentId } = threadRef;
   // A thread popped out of the main window has a window of its own.
   const view = useOwnerWindow();
   const inView = useSyncExternalStore(
-    (listener) => subscribeDocumentActivity(listener, view),
-    () => getDocumentActivity(view).visible,
+    (listener) => subscribeWindowInView(listener, view),
+    () => isWindowInView(view),
     () => true,
   );
   const canvas = useRef<HTMLCanvasElement | null>(null);
@@ -66,7 +67,7 @@ function AgentScreen({
   useEffect(() => {
     if (!watching) return;
     return watchAgentScreen({
-      readUrl: () => readPreviewTunnelUrl(environmentId),
+      readUrl: () => readUrl(environmentId),
       sessions: sessions.split(" "),
       onState: setShown,
       onPicture: (picture) => {
@@ -79,26 +80,29 @@ function AgentScreen({
         picture.close();
       },
     });
-  }, [environmentId, sessions, watching]);
+  }, [environmentId, readUrl, sessions, watching]);
 
+  const says =
+    shown.kind === "lost"
+      ? (shown.detail ?? (offered ? SAYS.lost : NOT_OFFERED))
+      : SAYS[shown.kind];
   return (
     <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-muted/25">
       <canvas
         ref={canvas}
         role="img"
-        aria-label={AGENT_SCREEN_LABEL}
+        aria-label={NAME}
         className="block max-h-full max-w-full object-contain"
         hidden={shown.kind !== "live"}
       />
-      {shown.kind === "live" ? null : (
-        <div
-          role="status"
-          className="flex max-w-xs flex-col items-center gap-2 p-6 text-center text-xs text-muted-foreground"
-        >
-          <MonitorIcon className="size-6" />
-          <p>{(shown.kind === "lost" && shown.detail) || SAYS[shown.kind]}</p>
-        </div>
-      )}
+      <div role="status">
+        {shown.kind === "live" ? null : (
+          <div className="flex max-w-xs flex-col items-center gap-2 p-6 text-center text-xs text-muted-foreground">
+            <MonitorIcon className="size-6" />
+            <p>{says}</p>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

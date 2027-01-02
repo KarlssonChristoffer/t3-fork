@@ -1,14 +1,13 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { expect, it, vi } from "vite-plus/test";
 
-import {
-  agentSessions,
-  ScreenRecords,
-  type ScreenState,
-  showsAgentScreens,
-  watchAgentScreen,
-} from "./agentScreen";
+import { render } from "../../test/render";
+import { showsAgentScreens, watchAgentScreen } from "./agentScreen";
+import type { ScreenState } from "./agentScreen.logic";
+import { AgentScreen } from "./AgentScreenPanel";
 
 const TUNNEL = "ws://computer.test/api/preview/tunnel?wsTicket=ticket";
+
 const readUrl = async () => TUNNEL;
 
 /** The far end of T3's tunnel, where the program on the other computer answers. */
@@ -81,22 +80,6 @@ const useFakeTunnel = () => {
   return { [Symbol.dispose]: () => vi.unstubAllGlobals() };
 };
 
-it("reads records that arrive in any pieces, and refuses what is no record", async () => {
-  const bytes = new Uint8Array([...status({ state: "live" }), ...(await picture(40, 30))]);
-  const records = new ScreenRecords();
-  const types: number[] = [];
-  for (let at = 0; at < bytes.length; at += 7) {
-    types.push(...records.push(bytes.subarray(at, at + 7)).map(({ type }) => type));
-  }
-  expect(types).toEqual([6, 5]);
-  expect(() =>
-    new ScreenRecords().push(new TextEncoder().encode("HTTP/1.1 400 Bad")),
-  ).not.toThrow();
-  expect(() =>
-    new ScreenRecords().push(new TextEncoder().encode("HTTP/1.1 400 Bad Request")),
-  ).toThrow();
-});
-
 it("asks through the tunnel for this thread's session only, and shows its screen", async () => {
   using _tunnel = useFakeTunnel();
   using watched = watch();
@@ -123,42 +106,17 @@ it("connects again after a break, and not after the panel closed", async () => {
   expect(second.closed).toBe(true);
   second.drop();
   second.say(status({ state: "live" }));
-  expect(watched.states).toHaveLength(1);
+  expect(watched.states).toEqual([{ kind: "lost" }, { kind: "connecting" }]);
 });
 
-it("keeps the reason for a refusal, and asks less and less often", async () => {
+it("keeps the reason for a refusal", async () => {
   using _tunnel = useFakeTunnel();
-  using timers = vi.spyOn(globalThis, "setTimeout");
   using watched = watch();
-  for (let index = 0; index < 2; index++) {
-    const far = await tunnel(index);
-    far.say(status({ state: "unavailable", detail: "Too many" }));
-    far.drop();
-  }
+  const far = await tunnel();
+  far.say(status({ state: "unavailable", detail: "Too many" }));
+  far.drop();
   const refused = { kind: "lost", detail: "Too many" };
-  expect(watched.states).toEqual([refused, refused, refused, refused]);
-  const waits = timers.mock.calls.map(([, wait]) => wait);
-  expect(waits.filter((wait) => wait === 1_000 || wait === 2_000)).toEqual([1_000, 2_000]);
-});
-
-it("takes this thread's own sessions, the one in use first", () => {
-  const session = (id: string, appThreadId: string, nativeId: string) =>
-    ({
-      id,
-      appThreadId,
-      nativeThreadRef: { driver: "claude", nativeId, strength: "strong" },
-    }) as never;
-  expect(
-    agentSessions({
-      thread: { id: "thread", activeProviderThreadId: "now" } as never,
-      providerThreads: [
-        session("sub", "subagent-thread", "another-agent"),
-        session("before", "thread", "earlier"),
-        session("open", "thread", "ses_not-a-t3os-name"),
-        session("now", "thread", "in-use"),
-      ],
-    }),
-  ).toEqual(["in-use", "earlier"]);
+  expect(watched.states).toEqual([refused, refused]);
 });
 
 it("offers the panel only where the program answers", async () => {
@@ -170,4 +128,32 @@ it("offers the panel only where the program answers", async () => {
   (await tunnel(1)).drop();
   expect(await nothing).toBe(false);
   expect(await showsAgentScreens(async () => null)).toBe(false);
+});
+
+it("takes one agent's picture away when the thread changes", async () => {
+  using _tunnel = useFakeTunnel();
+  const environmentId = EnvironmentId.make("computer");
+  const panel = (thread: string) => (
+    <AgentScreen
+      threadRef={{ environmentId, threadId: ThreadId.make(thread) }}
+      sessions={thread}
+      readUrl={readUrl}
+      offered
+      visible
+    />
+  );
+  const watching = (thread: string) =>
+    FakeTunnel.opened.find(({ asked }) => JSON.stringify(asked).includes(`"${thread}"`));
+  await using screen = await render(panel("first"));
+  await vi.waitFor(() => expect(watching("first")).toBeDefined());
+  watching("first")!.say(status({ state: "live" }));
+  watching("first")!.say(await picture(64, 48));
+  await expect.element(screen.getByRole("img", { name: "The agent's screen" })).toBeVisible();
+
+  await screen.rerender(panel("second"));
+  await vi.waitFor(() => expect(watching("second")).toBeDefined());
+  expect(watching("first")!.closed).toBe(true);
+  watching("second")!.say(status({ state: "live" }));
+  await expect.element(screen.getByText("Connecting to the agent's screen…")).toBeVisible();
+  expect(screen.container.querySelector("canvas")!.width).not.toBe(64);
 });

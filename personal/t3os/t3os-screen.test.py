@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("t3os_screen", HERE / "t3os-screen.py")
@@ -192,6 +193,17 @@ class Running(unittest.TestCase):
         for _ in range(program.WATCHERS):
             self.panel({"v": 1, "sessions": [ONE]}).until(program.STATUS, "idle")
         self.panel({"v": 1, "sessions": [ONE]}).until(program.STATUS, "unavailable")
+
+
+class Accounts(unittest.TestCase):
+    def test_only_our_own_user_is_let_in(self):
+        with socket.create_server(("127.0.0.1", 0)) as server, socket.create_connection(server.getsockname()) as client:
+            with server.accept()[0] as accepted:
+                ends = accepted.getsockname(), client.getsockname()
+                self.assertTrue(program.from_own_user(*ends))
+                with unittest.mock.patch.object(os, "getuid", return_value=os.getuid() + 1):
+                    self.assertFalse(program.from_own_user(*ends))
+                self.assertFalse(program.from_own_user(ends[0], ("127.0.0.1", 1)))
 
 
 class Files(unittest.TestCase):

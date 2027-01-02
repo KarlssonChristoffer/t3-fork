@@ -14,7 +14,7 @@ import {
 } from "@t3tools/client-runtime/state/shell";
 import * as Atom from "effect/reactivity/Atom";
 import { useProjects, useServerConfigs } from "~/state/entities";
-import { AGENT_SCREEN_LABEL } from "~/personal/agentScreen";
+import { AGENT_SCREEN_LABEL, agentScreenActions } from "~/personal/agentScreen";
 import { environmentThreadShells } from "~/state/threads";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ContextMenuItem } from "@t3tools/contracts/ipc";
@@ -446,18 +446,7 @@ function RightPanelEmptyState(props: {
       onPreload: preloadThreadPullRequestsPanel,
       onClick: props.onAddPullRequests,
     },
-    ...(props.onAddComputer
-      ? [
-          {
-            label: AGENT_SCREEN_LABEL,
-            icon: Monitor,
-            shortcut: "C",
-            available: true,
-            disabledReason: "",
-            onClick: props.onAddComputer,
-          },
-        ]
-      : []),
+    ...agentScreenActions(props.onAddComputer),
     {
       label: msg("Device"),
       description: msg("Watch an iOS Simulator or Android Emulator."),
@@ -1455,18 +1444,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
       onPreload: preloadThreadPullRequestsPanel,
       onClick: props.onAddPullRequests,
     },
-    ...(props.onAddComputer
-      ? [
-          {
-            label: AGENT_SCREEN_LABEL,
-            icon: Monitor,
-            shortcut: "C",
-            available: true,
-            disabledReason: "",
-            onClick: props.onAddComputer,
-          },
-        ]
-      : []),
+    ...agentScreenActions(props.onAddComputer),
     {
       label: msg("Device"),
       icon: Smartphone,

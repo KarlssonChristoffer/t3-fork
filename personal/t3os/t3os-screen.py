@@ -16,6 +16,7 @@ import json
 import os
 import re
 import signal
+import socket
 import stat
 import struct
 import sys
@@ -84,6 +85,25 @@ def display_of(sessions):
         if DISPLAY.fullmatch(display):
             return display
     return None
+
+
+def from_own_user(here, peer):
+    """Whether our own user opened the connection: 127.0.0.1 is open to every account on the computer. T3's desktop app
+    guards its own local ports the same way (LoopbackTunnel.ts)."""
+    def ends(address):
+        ip = f"{int.from_bytes(socket.inet_aton(address[0]), sys.byteorder):08X}"
+        return {f"{ip}:{address[1]:04X}", f"0000000000000000FFFF0000{ip}:{address[1]:04X}"}
+    theirs, ours = ends(peer), ends(here)
+    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(table) as rows:
+                for row in rows:
+                    column = row.split()
+                    if column[1] in theirs and column[2] in ours:
+                        return int(column[7]) == os.getuid()
+        except OSError:
+            continue
+    return False
 
 
 def take_pictures(buffer):
@@ -201,6 +221,8 @@ async def serve(reader, writer):
     me = asyncio.current_task()
     tasks = []
     try:
+        if not from_own_user(writer.get_extra_info("sockname"), writer.get_extra_info("peername")):
+            return
         line = await asyncio.wait_for(reader.readline(), FIRST_LINE)
         sessions = read_request(line)
         if sessions is None:
@@ -228,7 +250,10 @@ async def serve(reader, writer):
         for ended in await asyncio.gather(*tasks, return_exceptions=True):
             if isinstance(ended, Exception) and not isinstance(ended, (ConnectionError, asyncio.TimeoutError)):
                 print(f"t3os-screen: {type(ended).__name__}: {ended}", file=sys.stderr, flush=True)
-        writer.close()
+        if tasks:
+            writer.transport.abort()  # close() would wait for a stalled viewer to take its last picture
+        else:
+            writer.close()
 
 
 async def main():

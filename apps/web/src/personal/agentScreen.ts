@@ -1,10 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Atom from "effect/reactivity/Atom";
+import { MonitorIcon } from "lucide-react";
 
+import { useStableCallback } from "../hooks/useStableCallback";
+import { useRightPanelStore } from "../rightPanelStore";
 import { readPreviewTunnelUrl } from "../state/previewTunnel";
 import { environmentSession } from "../state/session";
+import { readState, RECORD, ScreenRecords, type ScreenState } from "./agentScreen.logic";
 
 /** Where `personal/t3os/t3os-screen.py` listens on a computer with T3OS, reachable only through T3's own tunnel. */
 const PORT = 47810;
@@ -16,92 +20,6 @@ const ASK_AGAIN_MS = 5 * 60_000;
 const SILENT_MS = 35_000;
 const RECONNECT_FIRST_MS = 1_000;
 const RECONNECT_MAX_MS = 15_000;
-
-const HEADER_BYTES = 17;
-const META_BYTES = 13;
-const MAX_RECORD_BYTES = 16 * 1024 * 1024;
-const RECORD = { image: 5, status: 6 } as const;
-
-interface ScreenRecord {
-  readonly type: number;
-  readonly payload: Uint8Array;
-}
-
-/**
- * Cuts records out of the stream. The framing is that of pingdotgg/t3code#54979 (`SurfaceMediaRecordParser`), so that
- * its own code can replace this one if it gets into T3 Code:
- * `u32be recordLength | u8 recordType | u32be generation | u64be timestampUs | payload`
- */
-export class ScreenRecords {
-  private buffer = new Uint8Array(64 * 1024);
-  private length = 0;
-
-  push(chunk: Uint8Array): ReadonlyArray<ScreenRecord> {
-    const needed = this.length + chunk.byteLength;
-    if (needed > this.buffer.byteLength) {
-      const next = new Uint8Array(Math.max(needed, this.buffer.byteLength * 2));
-      next.set(this.buffer.subarray(0, this.length));
-      this.buffer = next;
-    }
-    this.buffer.set(chunk, this.length);
-    this.length = needed;
-
-    const view = new DataView(this.buffer.buffer);
-    const records: ScreenRecord[] = [];
-    let at = 0;
-    while (at + HEADER_BYTES <= this.length) {
-      const length = view.getUint32(at);
-      if (length < META_BYTES || length > MAX_RECORD_BYTES) {
-        throw new Error(`Not a screen record (${length} bytes).`);
-      }
-      if (at + 4 + length > this.length) break;
-      records.push({
-        type: view.getUint8(at + 4),
-        payload: this.buffer.slice(at + HEADER_BYTES, at + 4 + length),
-      });
-      at += 4 + length;
-    }
-    this.buffer.copyWithin(0, at, this.length);
-    this.length -= at;
-    return records;
-  }
-}
-
-const SESSION = /^[A-Za-z0-9-]{1,64}$/;
-
-/**
- * The thread's own agent sessions, the one in use first: T3OS names each screen after the session that uses it.
- * A projection also holds sessions of other threads, such as subagents.
- */
-export function agentSessions(projection: {
-  readonly thread: Pick<OrchestrationV2ThreadProjection["thread"], "id" | "activeProviderThreadId">;
-  readonly providerThreads: ReadonlyArray<
-    Pick<
-      OrchestrationV2ThreadProjection["providerThreads"][number],
-      "id" | "appThreadId" | "nativeThreadRef"
-    >
-  >;
-}): ReadonlyArray<string> {
-  const { id, activeProviderThreadId: active } = projection.thread;
-  return projection.providerThreads
-    .filter(({ appThreadId }) => appThreadId === id)
-    .toSorted((one, other) => Number(other.id === active) - Number(one.id === active))
-    .flatMap(({ nativeThreadRef }) => nativeThreadRef?.nativeId ?? [])
-    .filter((session) => SESSION.test(session))
-    .slice(0, 16);
-}
-
-/** `waiting`: the agent has no screen now. `lost`: the computer or its screen doesn't answer. */
-export type ScreenState =
-  | { readonly kind: "connecting" | "live" | "waiting" }
-  | { readonly kind: "lost"; readonly detail?: string };
-
-function readState(payload: Uint8Array): ScreenState {
-  const said = JSON.parse(new TextDecoder().decode(payload)) as { state: string; detail?: string };
-  if (said.state === "live") return { kind: "live" };
-  if (said.state === "idle") return { kind: "waiting" };
-  return said.detail === undefined ? { kind: "lost" } : { kind: "lost", detail: said.detail };
-}
 
 type ReadTunnelUrl = () => Promise<string | null>;
 
@@ -197,7 +115,9 @@ export function watchAgentScreen(input: {
       if (stopped || (opened !== null && socket !== opened)) return;
       socket = null;
       clearTimeout(timer);
+      // The reason for a refusal belongs to the connection that just ended, not to the next one.
       say(refusal ?? { kind: "lost" });
+      refusal = null;
       timer = setTimeout(() => void connect(), wait);
       wait = Math.min(wait * 2, RECONNECT_MAX_MS);
     };
@@ -240,6 +160,7 @@ export function watchAgentScreen(input: {
     stopped = true;
     clearTimeout(timer);
     socket?.close();
+    input.onState({ kind: "connecting" });
   };
 }
 
@@ -268,3 +189,30 @@ const showsScreensAtom = Atom.family((environmentId: EnvironmentId) =>
 
 export const useShowsAgentScreens = (environmentId: EnvironmentId): boolean =>
   useAtomValue(showsScreensAtom(environmentId));
+
+/** Opens the panel beside the thread. Absent where the computer shows no agents' screens. */
+export function useOpenAgentScreen(
+  environmentId: EnvironmentId,
+  threadRef: ScopedThreadRef | null,
+): (() => void) | undefined {
+  const offered = useShowsAgentScreens(environmentId) && threadRef !== null;
+  const open = useStableCallback(() => {
+    if (threadRef !== null) useRightPanelStore.getState().open(threadRef, "computer");
+  });
+  return offered ? open : undefined;
+}
+
+/** The panel's entry in the menus of the right panel, or none. */
+export const agentScreenActions = (onClick: (() => void) | undefined) =>
+  onClick === undefined
+    ? []
+    : [
+        {
+          label: AGENT_SCREEN_LABEL,
+          icon: MonitorIcon,
+          shortcut: "C",
+          available: true,
+          disabledReason: "",
+          onClick,
+        },
+      ];
