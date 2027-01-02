@@ -48,6 +48,9 @@ const DiffPanel = lazyPanel(() => import("../DiffPanel"));
 const DevicePanel = lazyPanel(async () => ({
   default: (await import("../device/DevicePanel")).DevicePanel,
 }));
+const AgentScreenPanel = lazyPanel(async () => ({
+  default: (await import("../../personal/AgentScreenPanel")).AgentScreenPanel,
+}));
 const FilePreviewPanel = lazyPanel(() => import("../files/FilePreviewPanel"));
 const PullRequestDetailPanel = lazy(() => trackRequiredChunkLoad(loadPullRequestDetailPanel));
 
@@ -437,6 +440,15 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
           }
           onClose={() => onCloseSurface(surface)}
         />
+      );
+    case "computer":
+      return (
+        <Suspense fallback={null}>
+          <AgentScreenPanel
+            threadRef={threadRef}
+            visible={visible && props.activeSurfaceId === surface.id}
+          />
+        </Suspense>
       );
     case "device":
       return (

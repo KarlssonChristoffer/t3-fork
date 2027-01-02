@@ -1,0 +1,231 @@
+import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import * as Atom from "effect/reactivity/Atom";
+import { MonitorIcon } from "lucide-react";
+
+import { useStableCallback } from "../hooks/useStableCallback";
+import { useRightPanelStore } from "../rightPanelStore";
+import { readPreviewTunnelUrl } from "../state/previewTunnel";
+import { environmentSession } from "../state/session";
+import {
+  isShowable,
+  readState,
+  RECORD,
+  ScreenRecords,
+  type ScreenState,
+} from "./agentScreen.logic";
+
+/** Where `personal/t3os/t3os-screen.py` listens on a computer with T3OS, reachable only through T3's own tunnel. */
+const PORT = 47810;
+/** The name pingdotgg/t3code#54979 gives its own panel. */
+export const AGENT_SCREEN_LABEL = "Computer";
+const ANSWER_MS = 10_000;
+const ASK_AGAIN_MS = 5 * 60_000;
+// It says something every 10 seconds, also when nothing moves.
+const SILENT_MS = 35_000;
+// It lets go of a panel that is silent for 35 seconds.
+const ANSWER_EVERY_MS = 5_000;
+const RECONNECT_FIRST_MS = 1_000;
+const RECONNECT_MAX_MS = 15_000;
+
+type ReadTunnelUrl = () => Promise<string | null>;
+
+async function openTunnel(readUrl: ReadTunnelUrl): Promise<WebSocket | null> {
+  const base = await readUrl();
+  if (base === null) return null;
+  const url = new URL(base);
+  url.searchParams.set("port", String(PORT));
+  const socket = new WebSocket(url);
+  socket.binaryType = "arraybuffer";
+  return socket;
+}
+
+const ask = (question: object) => new TextEncoder().encode(`${JSON.stringify(question)}\n`);
+
+/** Whether the computer runs the program that shows its agents' screens. */
+export async function showsAgentScreens(readUrl: ReadTunnelUrl): Promise<boolean> {
+  const socket = await openTunnel(readUrl);
+  if (socket === null) return false;
+  return new Promise((resolve) => {
+    const records = new ScreenRecords();
+    const answer = (here: boolean) => {
+      clearTimeout(timer);
+      resolve(here);
+      socket.close();
+    };
+    const timer = setTimeout(() => answer(false), ANSWER_MS);
+    socket.addEventListener("open", () => socket.send(ask({ v: 1, probe: true })));
+    socket.addEventListener("close", () => answer(false));
+    socket.addEventListener("message", ({ data }: MessageEvent<ArrayBuffer>) => {
+      try {
+        // Another program may have the port.
+        if (records.push(new Uint8Array(data)).some(({ type }) => type === RECORD.status)) {
+          answer(true);
+        }
+      } catch {
+        answer(false);
+      }
+    });
+  });
+}
+
+/** Shows the first of `sessions` that has a screen, until the returned function is called. Connects again by itself. */
+export function watchAgentScreen(input: {
+  readonly readUrl: ReadTunnelUrl;
+  readonly sessions: ReadonlyArray<string>;
+  readonly onPicture: (picture: ImageBitmap) => void;
+  readonly onState: (state: ScreenState) => void;
+}): () => void {
+  let stopped = false;
+  let socket: WebSocket | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let wait = RECONNECT_FIRST_MS;
+  let decoding = false;
+  let next: Uint8Array | null = null;
+  let live = false;
+  let uncovered = false;
+  let refusal: ScreenState | null = null;
+
+  // `live` is said with the first picture, so that nothing older is ever uncovered.
+  const show = (picture: ImageBitmap) => {
+    if (stopped || !live) return picture.close();
+    input.onPicture(picture);
+    if (!uncovered) input.onState({ kind: "live" });
+    uncovered = true;
+  };
+  const say = (state: ScreenState) => {
+    live = state.kind === "live";
+    refusal = state.kind === "lost" ? state : null;
+    if (live) return;
+    uncovered = false;
+    next = null;
+    input.onState(state);
+  };
+
+  const draw = () => {
+    if (decoding || stopped || next === null) return;
+    const bytes = next;
+    next = null;
+    decoding = true;
+    void createImageBitmap(new Blob([bytes as BlobPart], { type: "image/jpeg" }))
+      .then(show, () => undefined)
+      .finally(() => {
+        decoding = false;
+        draw();
+      });
+  };
+
+  const connect = async () => {
+    const opened = await openTunnel(input.readUrl).catch(() => null);
+    if (stopped) return opened?.close();
+    const again = () => {
+      if (stopped || (opened !== null && socket !== opened)) return;
+      socket = null;
+      clearTimeout(timer);
+      // The reason for a refusal belongs to the connection that just ended, not to the next one.
+      say(refusal ?? { kind: "lost" });
+      refusal = null;
+      timer = setTimeout(() => void connect(), wait);
+      wait = Math.min(wait * 2, RECONNECT_MAX_MS);
+    };
+    if (opened === null) return again();
+    socket = opened;
+    const records = new ScreenRecords();
+    let answered = performance.now();
+    const drop = () => {
+      // A dead line can take minutes to report its close, so this doesn't wait for it.
+      opened.close();
+      again();
+    };
+    const listen = () => {
+      clearTimeout(timer);
+      timer = setTimeout(drop, SILENT_MS);
+    };
+    listen();
+    opened.addEventListener("open", () => opened.send(ask({ v: 1, sessions: input.sessions })));
+    opened.addEventListener("close", again);
+    opened.addEventListener("message", ({ data }: MessageEvent<ArrayBuffer>) => {
+      if (stopped || socket !== opened) return;
+      listen();
+      if (performance.now() - answered > ANSWER_EVERY_MS) {
+        answered = performance.now();
+        opened.send("\n");
+      }
+      try {
+        for (const { type, payload } of records.push(new Uint8Array(data))) {
+          if (type === RECORD.status) {
+            say(readState(payload));
+            if (refusal === null) wait = RECONNECT_FIRST_MS;
+          } else if (type === RECORD.image && isShowable(payload)) {
+            next = payload;
+            draw();
+          }
+        }
+      } catch {
+        drop();
+      }
+    });
+  };
+  void connect();
+
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+    socket?.close();
+    input.onState({ kind: "connecting" });
+  };
+}
+
+const showsScreensAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make<boolean>((get) => {
+    // Asked again when the connection changes: the computer may have restarted.
+    get(environmentSession.preparedConnectionValueAtom(environmentId));
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const look = async () => {
+      const here = await showsAgentScreens(() => readPreviewTunnelUrl(environmentId)).catch(
+        () => false,
+      );
+      if (stopped) return;
+      if (here) get.setSelf(true);
+      else timer = setTimeout(() => void look(), ASK_AGAIN_MS);
+    };
+    get.addFinalizer(() => {
+      stopped = true;
+      clearTimeout(timer);
+    });
+    void look();
+    return false;
+  }).pipe(Atom.setIdleTTL(ASK_AGAIN_MS), Atom.withLabel(`agent-screens:${environmentId}`)),
+);
+
+export const useShowsAgentScreens = (environmentId: EnvironmentId): boolean =>
+  useAtomValue(showsScreensAtom(environmentId));
+
+/** Opens the panel beside the thread. Absent where the computer shows no agents' screens. */
+export function useOpenAgentScreen(
+  environmentId: EnvironmentId,
+  threadRef: ScopedThreadRef | null,
+): (() => void) | undefined {
+  const offered = useShowsAgentScreens(environmentId) && threadRef !== null;
+  const open = useStableCallback(() => {
+    if (threadRef !== null) useRightPanelStore.getState().open(threadRef, "computer");
+  });
+  return offered ? open : undefined;
+}
+
+/** The panel's entry in the menus of the right panel, or none. */
+export const agentScreenActions = (onClick: (() => void) | undefined) =>
+  onClick === undefined
+    ? []
+    : [
+        {
+          label: AGENT_SCREEN_LABEL,
+          icon: MonitorIcon,
+          shortcut: "C",
+          available: true,
+          disabledReason: "",
+          onClick,
+        },
+      ];
