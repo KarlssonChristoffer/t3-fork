@@ -20,6 +20,7 @@ import {
 } from "../Icons";
 
 import { cn } from "~/lib/utils";
+import { AjaxIcon, isAjax } from "~/personal/ajaxIcon";
 import { providerClients } from "../settings/providerDriverMeta";
 import { ProviderPackageIcon } from "./ProviderPackageIcon";
 import {
@@ -192,7 +193,9 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
       style={accentStyle}
       data-provider-accent-color={accentColor}
     >
-      {isAcpRegistry ? (
+      {isAjax(props.driverKind, props.displayName) ? (
+        <AjaxIcon className={iconClassName} />
+      ) : isAcpRegistry ? (
         <AcpRegistryAgentIcon
           className={cn("size-5 rounded-none bg-transparent", iconClassName)}
           fallbackClassName="size-full"
