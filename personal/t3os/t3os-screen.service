@@ -1,0 +1,20 @@
+[Unit]
+Description=Shows agents' T3OS screens to T3 Code (personal/t3os in the t3-fork repository)
+
+[Service]
+ExecStart=/usr/bin/python3 %h/.local/share/t3os-screen/t3os-screen.py
+Restart=on-failure
+RestartSec=10
+Nice=10
+# T3OS stops what has the DISPLAY of a screen that it takes away.
+UnsetEnvironment=DISPLAY
+MemoryMax=600M
+# Agents and games go first: watching may never take more than one of the processor's cores.
+CPUQuota=100%
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+RestrictAddressFamilies=AF_UNIX AF_INET
+
+[Install]
+WantedBy=default.target

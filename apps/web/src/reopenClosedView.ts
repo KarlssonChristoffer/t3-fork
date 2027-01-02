@@ -162,6 +162,9 @@ function reopenPanelTab(
         if (surface.title) panels.renameDevice(ref, surface.id, surface.title, surface.title);
       } else panels.open(ref, "device");
       break;
+    case "computer":
+      panels.open(ref, "computer");
+      break;
     case "pull-request":
       panels.openPullRequest(ref, surface);
       break;
