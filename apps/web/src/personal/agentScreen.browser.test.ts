@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vite-plus/test";
 
 import {
+  agentSessions,
   ScreenRecords,
   type ScreenState,
   showsAgentScreens,
@@ -105,6 +106,8 @@ it("asks through the tunnel for this thread's session only, and shows its screen
   expect(far.asked).toEqual([{ v: 1, sessions: ["session-one"] }]);
   far.say(status({ state: "idle" }));
   far.say(status({ state: "live" }));
+  // Nothing to show yet, so an older picture stays covered.
+  expect(watched.states).toEqual([{ kind: "waiting" }]);
   far.say(await picture(64, 48));
   await expect.poll(() => watched.sizes).toEqual(["64x48"]);
   expect(watched.states).toEqual([{ kind: "waiting" }, { kind: "live" }]);
@@ -121,6 +124,41 @@ it("connects again after a break, and not after the panel closed", async () => {
   second.drop();
   second.say(status({ state: "live" }));
   expect(watched.states).toHaveLength(1);
+});
+
+it("keeps the reason for a refusal, and asks less and less often", async () => {
+  using _tunnel = useFakeTunnel();
+  using timers = vi.spyOn(globalThis, "setTimeout");
+  using watched = watch();
+  for (let index = 0; index < 2; index++) {
+    const far = await tunnel(index);
+    far.say(status({ state: "unavailable", detail: "Too many" }));
+    far.drop();
+  }
+  const refused = { kind: "lost", detail: "Too many" };
+  expect(watched.states).toEqual([refused, refused, refused, refused]);
+  const waits = timers.mock.calls.map(([, wait]) => wait);
+  expect(waits.filter((wait) => wait === 1_000 || wait === 2_000)).toEqual([1_000, 2_000]);
+});
+
+it("takes this thread's own sessions, the one in use first", () => {
+  const session = (id: string, appThreadId: string, nativeId: string) =>
+    ({
+      id,
+      appThreadId,
+      nativeThreadRef: { driver: "claude", nativeId, strength: "strong" },
+    }) as never;
+  expect(
+    agentSessions({
+      thread: { id: "thread", activeProviderThreadId: "now" } as never,
+      providerThreads: [
+        session("sub", "subagent-thread", "another-agent"),
+        session("before", "thread", "earlier"),
+        session("open", "thread", "ses_not-a-t3os-name"),
+        session("now", "thread", "in-use"),
+      ],
+    }),
+  ).toEqual(["in-use", "earlier"]);
 });
 
 it("offers the panel only where the program answers", async () => {

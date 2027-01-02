@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import * as Atom from "effect/reactivity/Atom";
 
 import { readPreviewTunnelUrl } from "../state/previewTunnel";
@@ -64,6 +65,30 @@ export class ScreenRecords {
     this.length -= at;
     return records;
   }
+}
+
+const SESSION = /^[A-Za-z0-9-]{1,64}$/;
+
+/**
+ * The thread's own agent sessions, the one in use first: T3OS names each screen after the session that uses it.
+ * A projection also holds sessions of other threads, such as subagents.
+ */
+export function agentSessions(projection: {
+  readonly thread: Pick<OrchestrationV2ThreadProjection["thread"], "id" | "activeProviderThreadId">;
+  readonly providerThreads: ReadonlyArray<
+    Pick<
+      OrchestrationV2ThreadProjection["providerThreads"][number],
+      "id" | "appThreadId" | "nativeThreadRef"
+    >
+  >;
+}): ReadonlyArray<string> {
+  const { id, activeProviderThreadId: active } = projection.thread;
+  return projection.providerThreads
+    .filter(({ appThreadId }) => appThreadId === id)
+    .toSorted((one, other) => Number(other.id === active) - Number(one.id === active))
+    .flatMap(({ nativeThreadRef }) => nativeThreadRef?.nativeId ?? [])
+    .filter((session) => SESSION.test(session))
+    .slice(0, 16);
 }
 
 /** `waiting`: the agent has no screen now. `lost`: the computer or its screen doesn't answer. */
@@ -132,6 +157,25 @@ export function watchAgentScreen(input: {
   let wait = RECONNECT_FIRST_MS;
   let decoding = false;
   let next: Uint8Array | null = null;
+  let live = false;
+  let uncovered = false;
+  let refusal: ScreenState | null = null;
+
+  // `live` is said with the first picture, so that nothing older is ever uncovered.
+  const show = (picture: ImageBitmap) => {
+    if (stopped || !live) return picture.close();
+    input.onPicture(picture);
+    if (!uncovered) input.onState({ kind: "live" });
+    uncovered = true;
+  };
+  const say = (state: ScreenState) => {
+    live = state.kind === "live";
+    refusal = state.kind === "lost" ? state : null;
+    if (live) return;
+    uncovered = false;
+    next = null;
+    input.onState(state);
+  };
 
   const draw = () => {
     if (decoding || stopped || next === null) return;
@@ -139,10 +183,7 @@ export function watchAgentScreen(input: {
     next = null;
     decoding = true;
     void createImageBitmap(new Blob([bytes as BlobPart], { type: "image/jpeg" }))
-      .then(
-        (picture) => (stopped ? picture.close() : input.onPicture(picture)),
-        () => undefined,
-      )
+      .then(show, () => undefined)
       .finally(() => {
         decoding = false;
         draw();
@@ -155,9 +196,8 @@ export function watchAgentScreen(input: {
     const again = () => {
       if (stopped || (opened !== null && socket !== opened)) return;
       socket = null;
-      next = null;
       clearTimeout(timer);
-      input.onState({ kind: "lost" });
+      say(refusal ?? { kind: "lost" });
       timer = setTimeout(() => void connect(), wait);
       wait = Math.min(wait * 2, RECONNECT_MAX_MS);
     };
@@ -181,11 +221,9 @@ export function watchAgentScreen(input: {
       listen();
       try {
         for (const { type, payload } of records.push(new Uint8Array(data))) {
-          wait = RECONNECT_FIRST_MS;
           if (type === RECORD.status) {
-            const state = readState(payload);
-            if (state.kind !== "live") next = null;
-            input.onState(state);
+            say(readState(payload));
+            if (refusal === null) wait = RECONNECT_FIRST_MS;
           } else if (type === RECORD.image) {
             next = payload;
             draw();

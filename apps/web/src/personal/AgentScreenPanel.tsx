@@ -1,11 +1,18 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { MonitorIcon } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { getDocumentActivity, subscribeDocumentActivity } from "../lib/documentActivity";
+import { useOwnerWindow } from "../lib/ownerWindow";
 import { useThreadOutline } from "../state/entities";
 import { readPreviewTunnelUrl } from "../state/previewTunnel";
-import { AGENT_SCREEN_LABEL, type ScreenState, watchAgentScreen } from "./agentScreen";
+import {
+  AGENT_SCREEN_LABEL,
+  agentSessions,
+  type ScreenState,
+  watchAgentScreen,
+} from "./agentScreen";
 
 const SAYS: Record<ScreenState["kind"], string> = {
   connecting: "Connecting to the agent's screen…",
@@ -14,43 +21,54 @@ const SAYS: Record<ScreenState["kind"], string> = {
   lost: "No contact with the screen. Trying again…",
 };
 
-/** The thread's own agent sessions, the one in use first: T3OS names each screen after the session that uses it. */
-function useAgentSessions(threadRef: ScopedThreadRef): string {
-  const projection = useThreadOutline(threadRef)?.projection;
-  if (!projection) return "";
-  const active = projection.thread.activeProviderThreadId;
-  return projection.providerThreads
-    .toSorted((one, other) => Number(other.id === active) - Number(one.id === active))
-    .flatMap(({ nativeThreadRef }) => nativeThreadRef?.nativeId ?? [])
-    .slice(0, 16)
-    .join(" ");
-}
-
 /** Shows the screen that T3OS gave this thread's agent. Watching is all it can do. */
-export function AgentScreenPanel({
-  threadRef,
-  visible,
-}: {
+export function AgentScreenPanel(props: {
   readonly threadRef: ScopedThreadRef;
   readonly visible: boolean;
 }) {
-  const sessions = useAgentSessions(threadRef);
+  const { environmentId, threadId } = props.threadRef;
+  const projection = useThreadOutline(props.threadRef)?.projection;
+  const sessions = projection ? agentSessions(projection).join(" ") : "";
+  // The chat keeps its panels when the thread changes. A new key keeps one agent's picture out of another's.
+  return (
+    <AgentScreen
+      key={`${environmentId} ${threadId} ${sessions}`}
+      environmentId={environmentId}
+      sessions={sessions}
+      visible={props.visible}
+    />
+  );
+}
+
+function AgentScreen({
+  environmentId,
+  sessions,
+  visible,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly sessions: string;
+  readonly visible: boolean;
+}) {
+  // A thread popped out of the main window has a window of its own.
+  const view = useOwnerWindow();
   const inView = useSyncExternalStore(
-    subscribeDocumentActivity,
-    () => getDocumentActivity().visible,
+    (listener) => subscribeDocumentActivity(listener, view),
+    () => getDocumentActivity(view).visible,
     () => true,
   );
   const canvas = useRef<HTMLCanvasElement | null>(null);
-  const [seen, setSeen] = useState<{ sessions: string; state: ScreenState } | null>(null);
+  const [shown, setShown] = useState<ScreenState>({
+    kind: sessions === "" ? "waiting" : "connecting",
+  });
   const watching = visible && inView && sessions !== "";
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- The computer captures its screen only while this connection is open.
   useEffect(() => {
     if (!watching) return;
     return watchAgentScreen({
-      readUrl: () => readPreviewTunnelUrl(threadRef.environmentId),
+      readUrl: () => readPreviewTunnelUrl(environmentId),
       sessions: sessions.split(" "),
-      onState: (state) => setSeen({ sessions, state }),
+      onState: setShown,
       onPicture: (picture) => {
         const target = canvas.current;
         if (target) {
@@ -61,14 +79,8 @@ export function AgentScreenPanel({
         picture.close();
       },
     });
-  }, [sessions, threadRef.environmentId, watching]);
+  }, [environmentId, sessions, watching]);
 
-  const shown: ScreenState =
-    sessions === ""
-      ? { kind: "waiting" }
-      : seen?.sessions === sessions
-        ? seen.state
-        : { kind: "connecting" };
   return (
     <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-muted/25">
       <canvas
