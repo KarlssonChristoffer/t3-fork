@@ -49,10 +49,10 @@ function record(type: number, payload: Uint8Array) {
 const status = (said: object) => record(6, new TextEncoder().encode(JSON.stringify(said)));
 
 async function picture(width: number, height: number) {
-  const canvas = new OffscreenCanvas(width, height);
+  const canvas = Object.assign(document.createElement("canvas"), { width, height });
   canvas.getContext("2d")?.fillRect(0, 0, width, height);
-  const blob = await canvas.convertToBlob({ type: "image/jpeg" });
-  return record(5, new Uint8Array(await blob.arrayBuffer()));
+  const jpeg = await (await fetch(canvas.toDataURL("image/jpeg"))).arrayBuffer();
+  return record(5, new Uint8Array(jpeg));
 }
 
 function watch() {
